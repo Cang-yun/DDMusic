@@ -9,7 +9,7 @@ internal static class MergeChecks
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
     private static readonly Dispatcher Ui = Dispatcher.CurrentDispatcher;
     private static Action<bool, string> Check = null!;
-    private static TrackItem Track(long id, MusicSource source = MusicSource.Netease) => new()
+    private static TrackItem Track(long id, MusicSource source = MusicSource.Bilibili) => new()
         { Id = id, Source = source, Name = "merge-" + id, DurationMs = 100000 };
     private static BassGaplessEngine Engine(AudioPlayerService service) =>
         (BassGaplessEngine)typeof(AudioPlayerService).GetField("_engine", PrivateInstance)!.GetValue(service)!;
@@ -78,15 +78,15 @@ internal static class MergeChecks
     private static void QueueAndResumePosition()
     {
         using var service = new AudioPlayerService();
-        var a = Track(201); var sameId = Track(201, MusicSource.QQ); var tail = Track(202);
+        var a = Track(201); var sameId = Track(201, MusicSource.Script); var tail = Track(202);
         service.SetQueueAndSelect(new[] { a, tail }, a);
         int changes = 0;
         service.PlaybackOrderChanged += () => ++changes;
         Check(service.InsertNext(sameId) && service.Queue.SequenceEqual(new[] { a, sameId, tail }) && changes == 1,
             "upstream InsertNext preserves cross-source equal IDs and invalidates window prefetch");
         service.Mode = PlayMode.Shuffle;
-        Check(service.CyclePlayMode() == PlayMode.Heartbeat && service.CyclePlayMode() == PlayMode.Sequential,
-            "upstream heartbeat mode remains in the playback mode cycle");
+        Check(service.CyclePlayMode() == PlayMode.Sequential,
+            "playback mode skips the removed platform-specific recommendation mode");
         Need(Wait(service.PlayUrlAsync(a, "resume-local", true, startPosition: TimeSpan.FromSeconds(30))), "resume-position open");
         int handle = Handle(Engine(service));
         Check(Bass.SeekRequests.TryGetValue(handle, out long requested) && requested == 300 && service.IsPlaying,

@@ -1,0 +1,147 @@
+<Window x:Class="CloudLitePlayer.Views.PlayerDialog"
+        x:ClassModifier="internal"
+        xmlns:helpers="clr-namespace:CloudLitePlayer.Helpers"
+        xmlns:views="clr-namespace:CloudLitePlayer.Views"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True"
+        Background="Transparent" Foreground="{DynamicResource ThemeTextPrimary}"
+        FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
+        FontSize="13" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        UseLayoutRounding="True">
+    <Window.Resources>
+        <Style TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
+            <Setter Property="Background" Value="{DynamicResource ThemeSurfaceBrush}"/>
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="MinHeight" Value="34"/>
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Opacity" Value="0.44"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="DialogPrimaryAction" TargetType="Button" BasedOn="{StaticResource AccentButtonStyle}">
+            <Setter Property="MinHeight" Value="34"/>
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Opacity" Value="0.44"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="SelectionBrush" Value="{DynamicResource ThemeTrackFillBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource ThemeSurfaceBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource ThemeTextPrimary}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource ThemeAccentBrush}"/>
+            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="MinHeight" Value="38"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border Style="{StaticResource SearchFieldBorder}" Background="{TemplateBinding Background}"
+                                BorderThickness="{TemplateBinding BorderThickness}">
+                            <ScrollViewer x:Name="PART_ContentHost"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ListBox">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource ThemeTextPrimary}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+        </Style>
+        <Style x:Key="DetailListStyle" TargetType="ListBox" BasedOn="{StaticResource {x:Type ListBox}}">
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
+            <!-- Keep the glass visible while an action disables the list for validation. -->
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBox">
+                        <ScrollViewer x:Name="PART_ScrollViewer" Focusable="False"
+                                      Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ItemsPresenter/>
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Opacity" Value="0.62"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="ListBoxItem">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="12,9"/>
+            <Setter Property="Margin" Value="0,1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Row" CornerRadius="{x:Static helpers:UiMetrics.RowCorners}" Background="Transparent" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource ThemeHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource ThemeAccentSoftBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <DataTemplate x:Key="DetailRowTemplate">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource ThemeTextPrimary}"/>
+                    <TextBlock Text="{Binding Detail}" Foreground="{DynamicResource ThemeTextSecondary}"
+                               FontSize="11.5" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <TextBlock Grid.Column="1" Text="{Binding State}" Foreground="{DynamicResource ThemeTextSecondary}"
+                           VerticalAlignment="Center" FontSize="11.5" Margin="14,0,0,0"/>
+            </Grid>
+        </DataTemplate>
+    </Window.Resources>
+    <Grid x:Name="DialogRoot">
+        <Grid x:Name="DialogCard" Margin="32">
+            <Grid.RenderTransform>
+                <TranslateTransform x:Name="DialogTranslate"/>
+            </Grid.RenderTransform>
+            <Border Style="{StaticResource GlassPanelShadow}"/>
+            <views:PanelGlass x:Name="DialogGlass" Margin="1"/>
+            <Border x:Name="DialogFrame" Style="{StaticResource GlassPanelFrame}" Padding="{StaticResource ModalPadding}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}"
+                                   FontSize="20" FontWeight="Bold" VerticalAlignment="Center"/>
+                        <Button x:Name="CloseButton" Grid.Column="1" Content="✕" Width="34" Height="34" Padding="0" FontSize="13.5"
+                                Style="{StaticResource CloseIconButtonStyle}" ToolTip="关闭" AutomationProperties.Name="关闭" Click="Close_Click"/>
+                    </Grid>
+                    <ContentControl x:Name="BodyHost" Grid.Row="1" HorizontalContentAlignment="Stretch"
+                                    VerticalContentAlignment="Stretch" IsTabStop="False"/>
+                </Grid>
+            </Border>
+            <Border x:Name="DialogScrim" Background="{DynamicResource ModalScrimBrush}" Visibility="Collapsed"
+                    CornerRadius="{x:Static helpers:UiMetrics.PanelCorners}" IsHitTestVisible="False"/>
+        </Grid>
+    </Grid>
+</Window>

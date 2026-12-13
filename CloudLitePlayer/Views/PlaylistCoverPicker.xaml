@@ -1,0 +1,99 @@
+<UserControl x:Class="CloudLitePlayer.Views.PlaylistCoverPicker" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:helpers="clr-namespace:CloudLitePlayer.Helpers"
+             Foreground="{DynamicResource ThemeTextPrimary}" FontSize="13">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="36"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <DockPanel>
+            <StackPanel x:Name="Pager" Orientation="Horizontal" DockPanel.Dock="Right" Margin="12,0,0,0">
+                <Button x:Name="Previous" Width="32" Height="32" Padding="0" ToolTip="上一页" Click="Previous_Click"
+                        Style="{StaticResource GhostIconButtonStyle}">
+                    <Path Data="M6,0 L1,5 L6,10" Stroke="{DynamicResource ThemeIconFill}" StrokeThickness="{x:Static helpers:UiMetrics.IconStroke}" StrokeLineJoin="Round"/>
+                </Button>
+                <TextBlock x:Name="PageNumber" Margin="6,0" VerticalAlignment="Center"/>
+                <Button x:Name="Next" Width="32" Height="32" Padding="0" ToolTip="下一页" Click="Next_Click"
+                        Style="{StaticResource GhostIconButtonStyle}">
+                    <Path Data="M1,0 L6,5 L1,10" Stroke="{DynamicResource ThemeIconFill}" StrokeThickness="{x:Static helpers:UiMetrics.IconStroke}" StrokeLineJoin="Round"/>
+                </Button>
+            </StackPanel>
+            <Border Style="{StaticResource SearchFieldBorder}">
+                <DockPanel Margin="12,0,8,0">
+                    <ContentControl IsHitTestVisible="False" Focusable="False" VerticalAlignment="Center"
+                                    ContentTemplate="{StaticResource SearchGlyph}" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                    <Grid Margin="8,0,0,0">
+                        <TextBox x:Name="Query" Background="Transparent" BorderThickness="0" MinHeight="0" Padding="0"
+                                 VerticalContentAlignment="Center" TextChanged="Query_Changed" AutomationProperties.Name="搜索歌名或歌手"/>
+                        <TextBlock x:Name="Placeholder" Text="搜索歌名或歌手" VerticalAlignment="Center" IsHitTestVisible="False"
+                                   Foreground="{DynamicResource ThemeTextSecondary}" Margin="2,0,0,0"/>
+                    </Grid>
+                </DockPanel>
+            </Border>
+        </DockPanel>
+        <ListBox x:Name="Covers" Grid.Row="1" Margin="-4,10,-4,8" Background="Transparent" BorderThickness="0" Padding="0"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                 SelectionChanged="Covers_SelectionChanged" MouseDoubleClick="Covers_DoubleClick">
+            <ListBox.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <UniformGrid Columns="{Binding Columns, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                 Rows="{Binding Rows, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
+                </ItemsPanelTemplate>
+            </ListBox.ItemsPanel>
+            <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem">
+                    <Setter Property="Cursor" Value="Hand"/>
+                    <Setter Property="ToolTip" Value="{Binding Name}"/>
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ListBoxItem">
+                                <StackPanel Margin="3,3,3,4" Background="Transparent">
+                                    <Grid Width="120" Height="120">
+                                        <Border x:Name="Outline" BorderThickness="2" CornerRadius="{x:Static helpers:UiMetrics.SectionCorners}" Padding="2" BorderBrush="Transparent">
+                                            <Grid Background="{DynamicResource ThemeSurfaceBrush}">
+                                                <Grid.Clip>
+                                                    <RectangleGeometry Rect="0,0,112,112" RadiusX="{x:Static helpers:UiMetrics.ArtworkRadius}" RadiusY="{x:Static helpers:UiMetrics.ArtworkRadius}"/>
+                                                </Grid.Clip>
+                                                <TextBlock Text="♪" FontSize="25" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource ThemeTextSecondary}"/>
+                                                <Image helpers:AsyncImage.Url="{Binding CoverUrl}" helpers:AsyncImage.DecodeSize="224"
+                                                       Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                            </Grid>
+                                        </Border>
+                                        <Border x:Name="Check" Background="{DynamicResource ThemeAccentBrush}" CornerRadius="{x:Static helpers:UiMetrics.ControlCorners}"
+                                                Width="22" Height="22" Margin="0,9,9,0" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="Collapsed">
+                                            <Path Data="M0,5 L4,9 L11,1" Stroke="{DynamicResource ThemeOnAccentBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round"
+                                                  StrokeEndLineCap="Round" StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                    </Grid>
+                                    <TextBlock Text="{Binding Name}" Foreground="{DynamicResource ThemeTextPrimary}" TextAlignment="Center"
+                                               FontSize="12.5" Margin="5,4,5,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Outline" Property="BorderBrush" Value="{DynamicResource ThemeTextSecondary}"/>
+                                    </Trigger>
+                                    <Trigger Property="IsSelected" Value="True">
+                                        <Setter TargetName="Outline" Property="BorderBrush" Value="{DynamicResource ThemeAccentBrush}"/>
+                                        <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </ListBox.ItemContainerStyle>
+        </ListBox>
+        <TextBlock x:Name="Empty" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+        <DockPanel Grid.Row="2" LastChildFill="False">
+            <Button x:Name="Reset" Content="恢复自动选择" Click="Reset_Click" ToolTip="使用第一首带封面的歌曲"/>
+            <Button DockPanel.Dock="Right" x:Name="Confirm" Content="设为封面" MinWidth="92" IsDefault="True"
+                    Style="{DynamicResource DialogPrimaryAction}" Click="Confirm_Click"/>
+            <Button DockPanel.Dock="Right" Content="取消" Margin="0,0,8,0" MinWidth="70" IsCancel="True"/>
+        </DockPanel>
+    </Grid>
+</UserControl>

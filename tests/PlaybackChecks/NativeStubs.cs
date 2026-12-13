@@ -3,14 +3,16 @@ using System.Collections.Concurrent;
 // Only the native boundary is replaced. Tests compile the production engine unchanged.
 namespace ManagedBass
 {
-    public enum Errors { OK, Already }
+    public enum Errors { OK, Already, FileOpen }
     public enum Configuration { NetBufferLength, NetPreBuffer, NetReadTimeOut, NetTimeOut, UpdatePeriod, PlaybackBufferLength }
     public enum DeviceInitFlags { Default }
     [Flags] public enum BassFlags { Float = 1, MixerNonStop = 2, Decode = 4, Prescan = 8, MixerChanNoRampin = 16, AutoFree = 32, MixerChanPause = 64 }
     [Flags] public enum SyncFlags { End = 1, Mixtime = 2 }
     public enum PositionFlags { Bytes }
     public enum DataFlags { FFT256 }
-    public enum ChannelAttribute { Volume }
+    public enum ChannelAttribute { Volume, Bitrate }
+    public enum ChannelType { MP3, FLAC, FLAC_OGG, AAC, MP4, ALAC, OPUS, OGG, Wave, WavePCM, WaveFloat }
+    public struct ChannelInfo { public ChannelType ChannelType; public int OriginalResolution; public int Frequency; }
     public delegate void SyncProcedure(int syncHandle, int channel, int data, IntPtr user);
 
     public static class Bass
@@ -34,6 +36,8 @@ namespace ManagedBass
         public static bool PluginFree(int handle) => true;
         public static bool ChannelPlay(int handle, bool restart) => true;
         public static bool ChannelSetAttribute(int handle, ChannelAttribute attribute, float value) => true;
+        public static bool ChannelGetAttribute(int handle, ChannelAttribute attribute, out float value) { value = 320; return true; }
+        public static bool ChannelGetInfo(int handle, out ChannelInfo info) { info = new() { ChannelType = ChannelType.MP3, Frequency = 44100 }; return true; }
         public static int ChannelGetData(int handle, float[] data, int flags) => data.Length * sizeof(float);
         public static int CreateStream(string url, long offset, long length, BassFlags flags) => Create();
         public static int CreateStream(string url, long offset, BassFlags flags, object? callback, IntPtr user) => Create();

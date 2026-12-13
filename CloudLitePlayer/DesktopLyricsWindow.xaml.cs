@@ -91,11 +91,6 @@ public partial class DesktopLyricsWindow : Window
     private static readonly SolidColorBrush BrushModeOnBorder = FreezeBrush(Color.FromArgb(145, 255, 255, 255));
     private static readonly SolidColorBrush BrushModeOffBg = FreezeBrush(Color.FromArgb(26, 255, 255, 255));
     private static readonly SolidColorBrush BrushModeOffBorder = FreezeBrush(Color.FromArgb(64, 255, 255, 255));
-    private static readonly SolidColorBrush BrushTransOnBg = FreezeBrush(Color.FromArgb(72, 255, 255, 255));
-    private static readonly SolidColorBrush BrushTransOnBorder = FreezeBrush(Color.FromArgb(150, 255, 255, 255));
-    private static readonly SolidColorBrush BrushTransOffBg = FreezeBrush(Color.FromArgb(22, 255, 255, 255));
-    private static readonly SolidColorBrush BrushTransOffBorder = FreezeBrush(Color.FromArgb(46, 255, 255, 255));
-    private static readonly SolidColorBrush BrushTransOffFg = FreezeBrush(Color.FromArgb(145, 255, 255, 255));
 
     private static SolidColorBrush FreezeBrush(Color c)
     {
@@ -144,7 +139,7 @@ public partial class DesktopLyricsWindow : Window
     private bool _suppressSliderCallback;
     private string _lastMainText = string.Empty;
     private string _lastTransText = string.Empty;
-    private string _fallbackTitle = "PureTune";
+    private string _fallbackTitle = AppInfo.Name;
     private string _fallbackArtist = string.Empty;
 
     private List<DesktopLyricItem> _items = [];
@@ -283,7 +278,7 @@ public partial class DesktopLyricsWindow : Window
     public void SetTrackFallback(TrackItem? track, bool hasTranslation)
     {
         _hasTranslationInTrack = hasTranslation;
-        _fallbackTitle = track != null && !string.IsNullOrWhiteSpace(track.Name) ? track.Name : "PureTune";
+        _fallbackTitle = track != null && !string.IsNullOrWhiteSpace(track.Name) ? track.Name : AppInfo.Name;
         _fallbackArtist = track?.Artists ?? string.Empty;
         ImmersiveFallbackTitle.Text = _fallbackTitle;
         ImmersiveFallbackSub.Text = _fallbackArtist;
@@ -296,7 +291,7 @@ public partial class DesktopLyricsWindow : Window
     public void SetLyricsList(IReadOnlyList<LyricLine> lines, TrackItem? track)
     {
         _hasTranslationInTrack = lines.Any(l => l.HasTranslation);
-        _fallbackTitle = track != null && !string.IsNullOrWhiteSpace(track.Name) ? track.Name : "PureTune";
+        _fallbackTitle = track != null && !string.IsNullOrWhiteSpace(track.Name) ? track.Name : AppInfo.Name;
         _fallbackArtist = track?.Artists ?? string.Empty;
         ImmersiveFallbackTitle.Text = _fallbackTitle;
         ImmersiveFallbackSub.Text = _fallbackArtist;
@@ -585,18 +580,16 @@ public partial class DesktopLyricsWindow : Window
     {
         if (_showTranslation)
         {
-            DeskTranslateBtn.Background = BrushTransOnBg;
-            DeskTranslateBtn.BorderBrush = BrushTransOnBorder;
-            DeskTranslateBtnText.Foreground = Brushes.White;
+            DeskTranslateBtn.BorderBrush = (Brush)FindResource("ThemeTrackFillBrush");
+            DeskTranslateBtnText.Foreground = (Brush)FindResource("ThemeTextPrimary");
             DeskTranslateBtn.ToolTip = _hasTranslationInTrack
                 ? "歌词翻译：已开启（点击切换为仅原文）"
                 : "歌词翻译：已开启（当前歌曲暂无译文）";
         }
         else
         {
-            DeskTranslateBtn.Background = BrushTransOffBg;
-            DeskTranslateBtn.BorderBrush = BrushTransOffBorder;
-            DeskTranslateBtnText.Foreground = BrushTransOffFg;
+            DeskTranslateBtn.BorderBrush = Brushes.Transparent;
+            DeskTranslateBtnText.Foreground = (Brush)FindResource("ThemeIconFill");
             DeskTranslateBtn.ToolTip = _hasTranslationInTrack
                 ? "歌词翻译：已关闭（点击开启译文）"
                 : "歌词翻译：已关闭（当前歌曲暂无译文）";

@@ -17,7 +17,7 @@ internal static class Program
         .GetField("_lock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(engine)!;
     private static int Handle(BassGaplessEngine engine, string name) => (int)typeof(BassGaplessEngine)
         .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(engine)!;
-    private static TrackItem Track(long id, MusicSource source = MusicSource.Netease) => new() { Id = id, Source = source, Name = "fixture", DurationMs = 100000 };
+    private static TrackItem Track(long id, MusicSource source = MusicSource.Bilibili) => new() { Id = id, Source = source, ProviderId = source == MusicSource.Bilibili ? "bilibili" : "script", Name = "fixture", DurationMs = 100000 };
 
     [STAThread]
     public static void Main()
@@ -42,59 +42,53 @@ internal static class Program
     private static async Task PreparationRetries()
     {
         var revisions = new PlaybackRevisions();
-        var quality = AudioQuality.Standard;
+        var quality = "standard";
         long session = 10;
         int resolves = 0, downloads = 0;
         var downloading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        PlaybackCacheKey Capture() => new(MusicSource.Netease, 1, quality, revisions.Get(MusicSource.Netease), session);
+        PlaybackCacheKey Capture() => new(MusicSource.Bilibili, 1, quality, revisions.Get("bilibili"), "bilibili", session);
         var pending = PlaybackPreparation.PrepareAsync(Capture,
             (key, _) => { resolves++; return Task.FromResult(new PlaybackResolution(key, $"https://fixture/{key.Quality}", key.Quality)); },
             async (value, _) =>
             {
                 downloads++;
                 if (downloads == 1) { downloading.SetResult(); await release.Task; }
-                return value with { Url = $"local-{value.Key.Quality}-{value.Key.NeteaseSessionRevision}" };
-            }, key => revisions.IsCurrent(key, session), CancellationToken.None);
+                return value with { Url = $"local-{value.Key.Quality}-{value.Key.SessionRevision}" };
+            }, key => revisions.IsCurrent(key) && key.SessionRevision == session, CancellationToken.None);
         await downloading.Task;
-        quality = AudioQuality.Lossless;
-        revisions.Advance(MusicSource.Netease);
+        quality = "lossless";
+        revisions.Advance("bilibili");
         release.SetResult();
         var result = await pending;
-        Check(resolves == 2 && downloads == 2 && result.Key.Quality == AudioQuality.Lossless,
+        Check(resolves == 2 && downloads == 2 && result.Key.Quality == "lossless",
             "production preparation re-resolves and re-downloads when quality changes during initial buffer");
 
         resolves = downloads = 0;
         var rotated = await PlaybackPreparation.PrepareAsync(Capture,
             (key, _) => { resolves++; return Task.FromResult(new PlaybackResolution(key, "https://fixture/audio")); },
             (value, _) => { if (++downloads == 1) session++; return Task.FromResult(value); },
-            key => revisions.IsCurrent(key, session), CancellationToken.None);
-        Check(resolves == 2 && downloads == 2 && rotated.Key.NeteaseSessionRevision == session,
+            key => revisions.IsCurrent(key) && key.SessionRevision == session, CancellationToken.None);
+        Check(resolves == 2 && downloads == 2 && rotated.Key.SessionRevision == session,
             "production preparation ignores old-session download before delayed session event");
     }
 
     private static void KeysAndRevisions()
     {
         var revisions = new PlaybackRevisions();
-        var ne = new PlaybackCacheKey(MusicSource.Netease, 42, AudioQuality.ExHigh, 0, 1);
-        var qq = new PlaybackCacheKey(MusicSource.QQ, 42, AudioQuality.ExHigh, 0);
+        var bili = new PlaybackCacheKey(MusicSource.Bilibili, 42, "high", 0, "bilibili");
+        var script = new PlaybackCacheKey(MusicSource.Script, 42, "high", 0, "example");
         var files = new Dictionary<PlaybackCacheKey, BufferedPlayback>
         {
-            [ne] = new("netease", AudioQuality.Higher), [qq] = new("qq", AudioQuality.ExHigh)
+            [bili] = new("bilibili", "standard"), [script] = new("script", "high")
         };
-        Check(files.Count == 2 && files[ne].Path == "netease" && files[qq].Path == "qq", "same numeric id has separate source buffers");
-        Check(files[ne].ActualQuality == AudioQuality.Higher && !files.ContainsKey(ne with { Quality = AudioQuality.Lossless }), "buffer identity retains actual quality and rejects another requested quality");
-        revisions.Advance(MusicSource.QQ);
-        Check(revisions.IsCurrent(ne, 1) && !revisions.IsCurrent(qq, 1), "QQ preference change preserves active Netease prefetch");
-        var qqDirect = qq with { SourceRevision = revisions.Get(MusicSource.QQ) };
-        var fallback = qqDirect with { NeteaseSessionRevision = 1, NeteaseFallbackRevision = 0 };
-        Check(!revisions.IsCurrent(fallback, 2) && revisions.IsCurrent(qqDirect, 2), "session rotation invalidates fallback while keeping direct QQ cache");
-        revisions.Advance(MusicSource.Netease);
-        Check(!revisions.IsCurrent(fallback, 1) && revisions.IsCurrent(qqDirect, 1), "Netease preference only invalidates QQ prefetch that actually uses fallback");
-        Check(PlaybackPreparation.IsQqCdnUrl("https://ws.stream.qqmusic.qq.com/song") &&
-            !PlaybackPreparation.IsQqCdnUrl("https://qq.com.attacker.example/song") &&
-            !PlaybackPreparation.IsQqCdnUrl("https://music.126.net/song?host=qq.com") &&
-            !PlaybackPreparation.IsQqCdnUrl("https://qq.com@music.126.net/song"), "download and BASS Referer select real URI host");
+        Check(files[bili].ActualQuality == "standard" && !files.ContainsKey(bili with { Quality = "lossless" }),
+            "buffer identity retains actual quality and separates requested quality");
+        revisions.Advance("example");
+        Check(revisions.IsCurrent(bili) && !revisions.IsCurrent(script), "plugin revisions preserve Bilibili prefetch");
+        revisions.Advance("bilibili");
+        Check(!revisions.IsCurrent(bili) && revisions.IsCurrent(script with { SourceRevision = 1 }),
+            "Bilibili session change preserves another source");
     }
 
     private static async Task NormalCommitRace(bool dispose)
@@ -167,11 +161,11 @@ internal static class Program
         using var engine = new BassGaplessEngine();
         await engine.PlayAsync(Track(1), "initial", true, null, true, CancellationToken.None);
         long session = 5;
-        var key = new PlaybackCacheKey(MusicSource.Netease, 42, AudioQuality.ExHigh, 0, session);
+        var key = new PlaybackCacheKey(MusicSource.Bilibili, 42, "exhigh", 0, "bilibili", session);
         var revisions = new PlaybackRevisions();
         var next = Track(42);
-        await engine.PreloadNextAsync(next, "next", true, CancellationToken.None, () => revisions.IsCurrent(key, session));
-        Check(engine.HasPreloaded(next) && !engine.HasPreloaded(Track(42, MusicSource.QQ)), "native preload differentiates source with same id");
+        await engine.PreloadNextAsync(next, "next", true, CancellationToken.None, () => revisions.IsCurrent(key) && key.SessionRevision == session);
+        Check(engine.HasPreloaded(next) && !engine.HasPreloaded(Track(42, MusicSource.Script)), "native preload differentiates source with same id");
         int stale = Handle(engine, "_nextHandle");
         session++;
         Check(!engine.HasPreloaded(next), "native cache read rejects old session before event delivery");
@@ -183,8 +177,8 @@ internal static class Program
         using var release = new ManualResetEventSlim();
         int opened = 0;
         Bass.Creating = handle => { opened = handle; opening.Set(); if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("open barrier"); };
-        key = key with { NeteaseSessionRevision = session };
-        var pending = engine.PreloadNextAsync(next, "new-next", true, CancellationToken.None, () => revisions.IsCurrent(key, session));
+        key = key with { SessionRevision = session };
+        var pending = engine.PreloadNextAsync(next, "new-next", true, CancellationToken.None, () => revisions.IsCurrent(key) && key.SessionRevision == session);
         Check(opening.Wait(TimeSpan.FromSeconds(5)), "native preload opening barrier reached");
         session++;
         release.Set();

@@ -7,15 +7,16 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
-    <AssemblyName>PureTune</AssemblyName>
+    <AssemblyName>咚咚音乐</AssemblyName>
     <RootNamespace>CloudLitePlayer</RootNamespace>
-    <ApplicationTitle>PureTune</ApplicationTitle>
-    <Product>PureTune</Product>
+    <ApplicationTitle>$(AssemblyName)</ApplicationTitle>
+    <AssemblyTitle>$(AssemblyName)</AssemblyTitle>
+    <Product>$(AssemblyName)</Product>
     <Authors>i-han9</Authors>
     <Company>i-han9</Company>
     <Copyright>Copyright © 2026 i-han9</Copyright>
     <Version>1.1.0</Version>
-    <Description>PureTune — Lightweight native Windows desktop music player built with .NET 10 WPF and BASS gapless audio engine.</Description>
+    <Description>$(AssemblyName) · Windows 桌面音乐播放器</Description>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <PublishSingleFile>false</PublishSingleFile>
@@ -27,9 +28,16 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="ProtocolChecks" />
+    <InternalsVisibleTo Include="UiChecks" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Resource Include="Assets\app.ico" />
-    <Resource Include="Assets\*.png" />
+    <Resource Include="Assets\*.png" Exclude="Assets\Qingting_Logo_HD_Transparent.png" />
     <Resource Include="Shaders\LiquidGlassRefraction.ps" />
+    <EmbeddedResource Include="Assets\LxCatalogue.js" LogicalName="DDMusic.LxCatalogue.js" />
     <Content Include="Native\*.dll" Link="%(Filename)%(Extension)">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
@@ -39,6 +47,9 @@
   <ItemGroup>
     <PackageReference Include="ManagedBass" Version="4.0.2" />
     <PackageReference Include="ManagedBass.Mix" Version="4.0.2" />
+    <PackageReference Include="TagLibSharp" Version="2.3.0" />
+    <PackageReference Include="Jint" Version="4.18.2" />
+    <PackageReference Include="sqlite-net-pcl" Version="1.11.285" />
     <PackageReference Include="QRCoder" Version="1.6.0" />
   </ItemGroup>
 

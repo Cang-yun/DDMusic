@@ -1,0 +1,19 @@
+bin/
+obj/
+.vs/
+*.user
+/artifacts/
+
+# Portable user profiles, imported scripts, caches and local credentials
+Data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env
+.env.*
+*.pfx
+*.key
+
+# Original design export, unused by the app
+/CloudLitePlayer/Assets/Qingting_Logo_HD_Transparent.png

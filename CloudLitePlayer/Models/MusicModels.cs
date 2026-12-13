@@ -1,98 +1,18 @@
+using System.Text.Json;
 using System.ComponentModel;
+using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using System.Windows.Media;
 
 namespace CloudLitePlayer.Models;
 
-public enum AudioQuality
-{
-    Standard,
-    Higher,
-    ExHigh,
-    Lossless,
-    HiRes,
-    Spatial,
-    Master
-}
-
-public static class AudioQualityExtensions
-{
-    public static string ToApiLevel(this AudioQuality q) => q switch
-    {
-        AudioQuality.Standard => "standard",
-        AudioQuality.Higher => "higher",
-        AudioQuality.ExHigh => "exhigh",
-        AudioQuality.Lossless => "lossless",
-        AudioQuality.HiRes => "hires",
-        AudioQuality.Spatial => "jyeffect",
-        AudioQuality.Master => "jymaster",
-        _ => "exhigh"
-    };
-
-    public static AudioQuality? FromApiLevel(string? level) => (level ?? string.Empty).ToLowerInvariant() switch
-    {
-        "jymaster" => AudioQuality.Master,
-        "jyeffect" or "sky" or "dolby" => AudioQuality.Spatial,
-        "hires" => AudioQuality.HiRes,
-        "lossless" => AudioQuality.Lossless,
-        "exhigh" => AudioQuality.ExHigh,
-        "higher" => AudioQuality.Higher,
-        "standard" => AudioQuality.Standard,
-        _ => null
-    };
-
-    public static string ToDisplayName(this AudioQuality q, MusicSource source = MusicSource.Netease)
-    {
-        if (source == MusicSource.QQ)
-        {
-            return q switch
-            {
-                AudioQuality.Master => "臻品母带 2.0",
-                AudioQuality.Spatial => "臻品全景声",
-                AudioQuality.HiRes => "Hi-Res 品质",
-                AudioQuality.Lossless => "SQ 无损",
-                AudioQuality.ExHigh or AudioQuality.Higher => "HQ 高品质",
-                AudioQuality.Standard => "标准品质",
-                _ => "HQ 高品质"
-            };
-        }
-
-        return q switch
-        {
-            AudioQuality.Master => "超清母带",
-            AudioQuality.Spatial => "高清臻音",
-            AudioQuality.HiRes => "Hi-Res",
-            AudioQuality.Lossless => "无损",
-            AudioQuality.ExHigh => "极高",
-            AudioQuality.Higher => "较高",
-            AudioQuality.Standard => "标准",
-            _ => "极高"
-        };
-    }
-
-    public static string ToBadgeText(this AudioQuality q, MusicSource source = MusicSource.Netease)
-    {
-        if (source == MusicSource.QQ)
-            return q.ToDisplayName(MusicSource.QQ);
-
-        return q switch
-        {
-            AudioQuality.Master => "超清母带",
-            AudioQuality.Spatial => "高清臻音",
-            AudioQuality.HiRes => "Hi-Res",
-            AudioQuality.Lossless => "无损音质",
-            AudioQuality.ExHigh => "极高音质",
-            AudioQuality.Higher => "较高音质",
-            AudioQuality.Standard => "标准音质",
-            _ => "极高音质"
-        };
-    }
-}
-
 public enum MusicSource
 {
-    Netease,
-    QQ
+    Unknown = 0,
+    Bilibili = 2,
+    Script = 3,
+    Local = 4
 }
 
 public enum PlayMode
@@ -107,7 +27,6 @@ public class ArtistRef
 {
     public long Id { get; set; }
     public string Name { get; set; } = string.Empty;
-    /// <summary>QQ 音乐侧用来定位歌手的 mid（网易云为空字符串）。</summary>
     public string ExternalId { get; set; } = string.Empty;
     public bool HasTrailingSeparator { get; set; }
 }
@@ -135,19 +54,59 @@ public class TrackItem : INotifyPropertyChanged
 {
     public long Id { get; set; }
     /// <summary>曲目来源；Id 与 ExternalId 都只在各自来源内唯一。</summary>
-    public MusicSource Source { get; set; } = MusicSource.Netease;
-    /// <summary>源站自己的标识（QQ 音乐是 songmid），网易云曲目留空。</summary>
+    public MusicSource Source { get; set; } = MusicSource.Unknown;
     public string ExternalId { get; set; } = string.Empty;
-    /// <summary>QQ 音乐音频文件标识（file.media_mid，常与 songmid 不同，取直链必须用它）；网易云曲目留空。</summary>
-    public string MediaMid { get; set; } = string.Empty;
+    public string ProviderId { get; set; } = "";
+    public string ItemId { get; set; } = "";
+    public JsonElement? ProviderData { get; set; }
+    public string? ResolverId { get; set; }
+    private string? _issue;
+    public string? UnavailableReason
+    {
+        get => _issue;
+        set
+        {
+            if (value == _issue) return;
+            _issue = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsUnavailable));
+        }
+    }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsUnavailable => !string.IsNullOrEmpty(_issue);
+    public long BilibiliCid { get; set; }
+    public int BilibiliPage { get; set; } = 1;
+    public string OriginalTitle { get; set; } = "";
+    public string Uploader { get; set; } = "";
     public string Name { get; set; } = string.Empty;
-    public string Artists { get; set; } = string.Empty;
+    private string _artists = string.Empty;
+    public string Artists
+    {
+        get
+        {
+            if (Source != MusicSource.Script) return _artists;
+            string decoded = WebUtility.HtmlDecode(_artists);
+            bool ampersandSeparates = ProviderData is { ValueKind: JsonValueKind.Object } metadata &&
+                metadata.TryGetProperty("lxSource", out var platform) &&
+                platform.ValueKind == JsonValueKind.String && platform.ValueEquals("kw");
+            if (decoded.Contains('\\'))
+                decoded = Regex.Replace(decoded, @"\\+[uU]([0-9a-fA-F]{4})", match =>
+                {
+                    char value = (char)Convert.ToInt32(match.Groups[1].Value, 16);
+                    return value == '&' ? "、" : char.IsControl(value) ? match.Value : value.ToString();
+                });
+            if (ampersandSeparates && decoded.Contains('&'))
+                decoded = string.Join("、", decoded.Split('&', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            return decoded;
+        }
+        set
+        {
+            _artists = value ?? string.Empty;
+            _artistList = null;
+        }
+    }
     public long PrimaryArtistId { get; set; }
     public string PrimaryArtistName { get; set; } = string.Empty;
-    /// <summary>QQ 音乐的歌手 mid（歌手主页/关注用）；网易云曲目留空。</summary>
-    public string ExternalArtistId { get; set; } = string.Empty;
-    /// <summary>QQ 音乐的专辑 mid（专辑页用）；网易云曲目留空。</summary>
-    public string ExternalAlbumId { get; set; } = string.Empty;
 
     private List<ArtistRef>? _artistList;
     public List<ArtistRef> ArtistList
@@ -157,7 +116,8 @@ public class TrackItem : INotifyPropertyChanged
             if (_artistList is { Count: > 0 })
                 return _artistList;
             // Fallback for older cached tracks without ArtistList
-            var parts = Artists.Split([" / ", "/"], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            string[] separators = Source == MusicSource.Script ? ["/", "、"] : ["/"];
+            var parts = Artists.Split(separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             _artistList = parts.Select((name, i) => new ArtistRef
             {
                 Id = i == 0 ? PrimaryArtistId : 0,
@@ -171,10 +131,13 @@ public class TrackItem : INotifyPropertyChanged
 
     public long AlbumId { get; set; }
     public string Album { get; set; } = string.Empty;
+    internal const string LocalArtworkPrefix = "local-thumb:";
     private string _coverUrl = string.Empty;
     public string CoverUrl
     {
-        get => _coverUrl;
+        // Old playlists/queues stored a hash referencing a full-size .art cache file.
+        get => Source == MusicSource.Local && _coverUrl.StartsWith("local-cover:", StringComparison.Ordinal)
+            ? LocalArtworkPrefix + "legacy|" + ExternalId : _coverUrl;
         set
         {
             if (_coverUrl != value)
@@ -185,13 +148,20 @@ public class TrackItem : INotifyPropertyChanged
             }
         }
     }
-    public string ThumbCoverUrl => string.IsNullOrWhiteSpace(CoverUrl)
-        ? string.Empty
-        : (Source == MusicSource.QQ
-            ? CoverUrl.Replace("R300x300", "R150x150", StringComparison.OrdinalIgnoreCase)
-            : CoverUrl.Contains("param=", StringComparison.OrdinalIgnoreCase)
-                ? CoverUrl
-                : $"{CoverUrl}{(CoverUrl.Contains('?') ? "&" : "?")}param=80y80");
+    public string ThumbCoverUrl => Source == MusicSource.Bilibili && Uri.TryCreate(CoverUrl, UriKind.Absolute, out var cover)
+        ? BilibiliCoverVariant(cover, "@96w.jpg") ?? CoverUrl : CoverUrl;
+
+    internal static string? BilibiliCoverVariant(Uri cover, string resize)
+    {
+        if (cover.Scheme != Uri.UriSchemeHttps || !cover.IsDefaultPort || cover.UserInfo.Length != 0) return null;
+        string host = cover.IdnHost;
+        string path = cover.AbsolutePath;
+        if ((!host.EndsWith(".hdslb.com", StringComparison.Ordinal) && !host.EndsWith(".biliimg.com", StringComparison.Ordinal)) ||
+            !path.StartsWith("/bfs/", StringComparison.Ordinal)) return null;
+        int suffix = path.IndexOf('@');
+        string original = suffix < 0 ? path : path[..suffix];
+        return new UriBuilder(cover) { Path = original + resize }.Uri.AbsoluteUri;
+    }
     public long DurationMs { get; set; }
     public int Fee { get; set; }
     public int Index { get; set; }
@@ -249,13 +219,11 @@ public class PlaylistItem : INotifyPropertyChanged
     public string Name { get; set; } = string.Empty;
 
     /// <summary>所属音源；侧边栏里的歌单按当前音源切换。</summary>
-    public MusicSource Source { get; set; } = MusicSource.Netease;
+    public MusicSource Source { get; set; } = MusicSource.Unknown;
+    public MusicSource CoverSource { get; init; } = MusicSource.Unknown;
 
-    /// <summary>音源内的原始 id（QQ 音乐是 dissid，专门用于取歌单歌曲）。</summary>
     public string ExternalId { get; set; } = string.Empty;
 
-    /// <summary>QQ 音乐的 dirId（201 表示"我喜欢"）。</summary>
-    public int ExternalKind { get; set; }
     private bool _isActive;
     public bool IsActive
     {
@@ -283,13 +251,7 @@ public class PlaylistItem : INotifyPropertyChanged
             }
         }
     }
-    public string ThumbCoverUrl => string.IsNullOrWhiteSpace(CoverUrl)
-        ? string.Empty
-        : (Source == MusicSource.QQ
-            ? CoverUrl.Replace("R300x300", "R150x150", StringComparison.OrdinalIgnoreCase)
-            : CoverUrl.Contains("param=", StringComparison.OrdinalIgnoreCase)
-                ? CoverUrl
-                : $"{CoverUrl}{(CoverUrl.Contains('?') ? "&" : "?")}param=80y80");
+    public string ThumbCoverUrl => CoverUrl;
 
     private int _trackCount;
     public int TrackCount
@@ -301,10 +263,12 @@ public class PlaylistItem : INotifyPropertyChanged
             {
                 _trackCount = value;
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(TrackCountText));
             }
         }
     }
 
+    public virtual string TrackCountText => $"{TrackCount} 首";
     public long PlayCount { get; set; }
     public string PlayCountText => PlayCount switch
     {
@@ -328,7 +292,6 @@ public class UserProfile
     public long UserId { get; set; }
     public string Nickname { get; set; } = string.Empty;
     public string AvatarUrl { get; set; } = string.Empty;
-    public int VipType { get; set; }
     public bool IsLoggedIn => UserId > 0;
 }
 
@@ -420,7 +383,7 @@ public class LyricLine : INotifyPropertyChanged
 public class AlbumItem
 {
     public long Id { get; set; }
-    public MusicSource Source { get; set; } = MusicSource.Netease;
+    public MusicSource Source { get; set; } = MusicSource.Unknown;
     public string ExternalId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string ArtistName { get; set; } = string.Empty;
@@ -438,7 +401,7 @@ public class AlbumItem
 public class ArtistSuggestion
 {
     public long Id { get; set; }
-    public MusicSource Source { get; set; } = MusicSource.Netease;
+    public MusicSource Source { get; set; } = MusicSource.Unknown;
     public string ExternalId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string AvatarUrl { get; set; } = string.Empty;
@@ -453,9 +416,9 @@ public class SearchSuggestResult
 
 public class AmbientPalette
 {
-    public Color Primary { get; set; } = Color.FromRgb(48, 36, 78);
-    public Color Secondary { get; set; } = Color.FromRgb(28, 52, 88);
-    public Color Accent { get; set; } = Color.FromRgb(96, 42, 74);
-    public Color DeepBase { get; set; } = Color.FromRgb(14, 14, 20);
+    public Color Primary { get; set; } = Color.FromRgb(58, 61, 66);
+    public Color Secondary { get; set; } = Color.FromRgb(47, 50, 54);
+    public Color Accent { get; set; } = Color.FromRgb(81, 85, 90);
+    public Color DeepBase { get; set; } = Color.FromRgb(16, 17, 19);
 }
 

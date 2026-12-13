@@ -7,16 +7,16 @@ namespace CloudLitePlayer.Services;
 
 /// <summary>
 /// 阶段 1 液态毛玻璃离屏快照渲染引擎（全 float 浮点管线 + 量化前三角分布抖动 + 零实时 BlurEffect）：
-/// 仅在切歌 / 切换主题 / 切换玻璃强度时于后台线程生成 480×270 三档预烘焙模糊快照，
+/// 仅在切歌 / 切换玻璃强度时于后台线程生成 480×270 三档预烘焙模糊快照，
 /// 全程在 float 浮点空间完成模糊、提饱和度、亮度钳位与双线性上采样，写回 8-bit Bgra32 前注入 ±0.75/255
 /// 三角分布抖动（Triangular Dithering）并四舍五入，彻底根除暗部“年轮状”色带断层，全部 Freeze() 后移交 UI 线程。
 /// </summary>
 public sealed class LiquidGlassSnapshots
 {
-    /// <summary>小控件档（等效 12–20px 模糊，底栏略提亮度，供底栏 / 搜索框使用）。</summary>
+    /// <summary>底部播放栏的半透明背景。</summary>
     public required BitmapSource SmallControl { get; init; }
 
-    /// <summary>大面板档（等效 24–30px 模糊，供侧边栏 / 折叠窄栏 / 队列抽屉 / 设置弹窗使用）。</summary>
+    /// <summary>队列和设置面板的半透明背景。</summary>
     public required BitmapSource Panel { get; init; }
 
     /// <summary>大表面档（等效 40–46px 模糊，供主窗口底层大面积环境光使用）。</summary>
@@ -34,7 +34,6 @@ public static class LiquidGlassService
     public static LiquidGlassSnapshots? GenerateSnapshots(
         BitmapSource? coverSource,
         AmbientPalette palette,
-        bool isLightTheme,
         string intensity)
     {
         if (string.Equals(intensity, "Off", StringComparison.OrdinalIgnoreCase))
@@ -67,13 +66,13 @@ public static class LiquidGlassService
         var surfaceWork = (float[])panelWork.Clone();
         BoxBlur3PassFloat(surfaceWork, w, h, radius: 8);
 
-        float satSmall = isLightTheme ? (isStrong ? 1.65f : 1.48f) : (isStrong ? 1.38f : 1.24f);
-        float satPanel = isLightTheme ? (isStrong ? 1.62f : 1.46f) : (isStrong ? 1.32f : 1.18f);
-        float satSurface = isLightTheme ? (isStrong ? 1.56f : 1.40f) : (isStrong ? 1.36f : 1.22f);
+        float satSmall = isStrong ? 1.24f : 1.16f;
+        float satPanel = isStrong ? 1.18f : 1.10f;
+        float satSurface = isStrong ? 1.22f : 1.16f;
 
-        var smallBmp = UpscaleGradeAndDither(smallWork, w, h, isLightTheme, satSmall, maxLumDark: 0.45f, brightnessBoost: isLightTheme ? 0.04f : 0.06f, isStrong, ditherSeed: 101u);
-        var panelBmp = UpscaleGradeAndDither(panelWork, w, h, isLightTheme, satPanel, maxLumDark: 0.42f, brightnessBoost: 0.0f, isStrong, ditherSeed: 202u);
-        var surfaceBmp = UpscaleGradeAndDither(surfaceWork, w, h, isLightTheme, satSurface, maxLumDark: 0.36f, brightnessBoost: isLightTheme ? 0.06f : -0.02f, isStrong, ditherSeed: 303u);
+        var smallBmp = UpscaleGradeAndDither(smallWork, w, h, satSmall, maxLumDark: 0.45f, brightnessBoost: 0.06f, ditherSeed: 101u);
+        var panelBmp = UpscaleGradeAndDither(panelWork, w, h, satPanel, maxLumDark: 0.42f, brightnessBoost: 0.0f, ditherSeed: 202u);
+        var surfaceBmp = UpscaleGradeAndDither(surfaceWork, w, h, satSurface, maxLumDark: 0.31f, brightnessBoost: -0.02f, ditherSeed: 303u);
 
         return new LiquidGlassSnapshots
         {
@@ -265,11 +264,9 @@ public static class LiquidGlassService
         float[] src,
         int sw,
         int sh,
-        bool isLightTheme,
         float saturation,
         float maxLumDark,
         float brightnessBoost,
-        bool isStrong,
         uint ditherSeed)
     {
         const int dw = SnapshotWidth;
@@ -319,27 +316,18 @@ public static class LiquidGlassService
                 g = Math.Clamp(lum + (g - lum) * saturation, 0.0f, 1.0f);
                 b = Math.Clamp(lum + (b - lum) * saturation, 0.0f, 1.0f);
 
-                if (isLightTheme)
-                {
-                    float lift = isStrong ? 0.36f : 0.46f;
-                    r = Math.Clamp(lift + r * (1.0f - lift) + brightnessBoost * 0.20f, 0.0f, 1.0f);
-                    g = Math.Clamp(lift + g * (1.0f - lift) + brightnessBoost * 0.20f, 0.0f, 1.0f);
-                    b = Math.Clamp(lift + b * (1.0f - lift) + brightnessBoost * 0.20f, 0.0f, 1.0f);
-                }
-                else
-                {
-                    r = Math.Clamp(r + brightnessBoost, 0.0f, 1.0f);
-                    g = Math.Clamp(g + brightnessBoost, 0.0f, 1.0f);
-                    b = Math.Clamp(b + brightnessBoost, 0.0f, 1.0f);
+                r = Math.Clamp(r + brightnessBoost, 0.0f, 1.0f);
+                g = Math.Clamp(g + brightnessBoost, 0.0f, 1.0f);
+                b = Math.Clamp(b + brightnessBoost, 0.0f, 1.0f);
 
-                    float newLum = 0.299f * r + 0.587f * g + 0.114f * b;
-                    if (newLum > maxLumDark && newLum > 0.001f)
-                    {
-                        float k = maxLumDark / newLum;
-                        r *= k;
-                        g *= k;
-                        b *= k;
-                    }
+                // 高饱和色的单通道峰值容易淹没小字。用加权均方根限制亮部，等比保留色相。
+                float energy = 0.2126f * r * r + 0.7152f * g * g + 0.0722f * b * b;
+                if (energy > maxLumDark * maxLumDark)
+                {
+                    float k = maxLumDark / MathF.Sqrt(energy);
+                    r *= k;
+                    g *= k;
+                    b *= k;
                 }
 
                 // 量化前三角分布抖动（TPDF: u1 + u2 - 1 ∈ [-1, 1]），按 R/G/B 独立通道施加 ±0.75/255 再四舍五入

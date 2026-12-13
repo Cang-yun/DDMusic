@@ -9,7 +9,7 @@ internal static class ReconnectChecks
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
     private static readonly Dispatcher Ui = Dispatcher.CurrentDispatcher;
     private static Action<bool, string> Check = null!;
-    private static TrackItem Track(long id, MusicSource source = MusicSource.Netease) =>
+    private static TrackItem Track(long id, MusicSource source = MusicSource.Bilibili) =>
         new() { Id = id, Source = source, Name = "reconnect-" + id, DurationMs = 100000 };
     private static BassGaplessEngine Engine(AudioPlayerService service) =>
         (BassGaplessEngine)typeof(AudioPlayerService).GetField("_engine", PrivateInstance)!.GetValue(service)!;
@@ -313,7 +313,7 @@ internal static class ReconnectChecks
     private static void DiscardBoundaries()
     {
         using var service = new AudioPlayerService { PauseFadeMs = 0 };
-        var a = Track(341); var sameId = Track(341, MusicSource.QQ); var b = Track(342);
+        var a = Track(341); var sameId = Track(341, MusicSource.Script); var b = Track(342);
         service.SetQueueAndSelect(new[] { a, sameId, b }, a);
         Drop(service, a);
         Check(service.GetResumePosition(sameId) == null, "recovery identity separates equal IDs from different music sources");

@@ -1,28 +1,66 @@
+using System.Collections.ObjectModel;
+using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using CloudLitePlayer;
 using CloudLitePlayer.Models;
 using CloudLitePlayer.Services;
 
-internal static class Program
+internal static partial class Program
 {
     private const BindingFlags InstanceMembers = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private static int _checks;
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         try
         {
-            // 加载真实生产资源，但不 Run/Shutdown：不进入 App.OnStartup/OnExit。
+            // 调度器仍可处理生产资源和绑定，且不会启动真实播放器。
+            var hooks = Dispatcher.CurrentDispatcher.Hooks;
+            DispatcherHookEventHandler skipStartup = (_, e) =>
+            {
+                if (e.Operation.Priority == DispatcherPriority.Send) e.Operation.Abort();
+            };
+            hooks.OperationPosted += skipStartup;
             var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            hooks.OperationPosted -= skipStartup;
             app.InitializeComponent();
             Check(app.Resources.Contains("IconHeartOutlineGeometry"), "production application resources loaded");
+            if (args is ["--desktop-lyrics-check"])
+            {
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+                using var fixture = new WindowFixture();
+                CheckDesktopLyricsWindow(fixture);
+                return 0;
+            }
+            if (args.Length == 2 && args[0] == "--folder-preview")
+            {
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+                using var fixture = new WindowFixture();
+                CheckMusicFolders(fixture, args[1]);
+                return 0;
+            }
+            if (args.Length == 2 && args[0] == "--lyric-preview")
+            {
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+                RenderLyricPicker(args[1]);
+                return 0;
+            }
+            if (args.Length == 2 && args[0] == "--home-preview")
+            {
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+                RenderHomePreviews(args[1]);
+                return 0;
+            }
 
             int failures = 0;
             void Run(string name, Action<WindowFixture> check)
@@ -46,12 +84,23 @@ internal static class Program
             Run(nameof(CheckTrackChanges), CheckTrackChanges);
             Run(nameof(CheckZeroTrackChanges), CheckZeroTrackChanges);
             Run(nameof(CheckPlaybackOrderChanged), CheckPlaybackOrderChanged);
+            Run(nameof(CheckArtworkStyle), CheckArtworkStyle);
+            Run(nameof(CheckBilibiliSearchLayout), CheckBilibiliSearchLayout);
+            Run(nameof(CheckSourceSearchEntry), CheckSourceSearchEntry);
+            Run(nameof(CheckHome), CheckHome);
+            Run(nameof(CheckHomeSourceNavigation), CheckHomeSourceNavigation);
+            Run(nameof(CheckLyricPicker), CheckLyricPicker);
+            Run(nameof(CheckPlaybackSurface), CheckPlaybackSurface);
+            Run(nameof(CheckNeutralPalette), CheckNeutralPalette);
+            Run(nameof(CheckWindowChrome), CheckWindowChrome);
+            Run(nameof(CheckPanelGlass), CheckPanelGlass);
+            Run(nameof(CheckMusicFolders), fixture => CheckMusicFolders(fixture));
             if (failures != 0)
             {
                 Console.Error.WriteLine($"UI checks failed ({failures} groups, {_checks} assertions passed).");
                 return 1;
             }
-            Console.WriteLine($"UI checks passed ({_checks} assertions): real MainWindow XAML, source + ID highlighting and titles, duplicate identity, ID zero, prefetch invalidation and reconnect transport; no Loaded/Closing, playback, or music HTTP clients.");
+            Console.WriteLine($"UI checks passed ({_checks} assertions). Real MainWindow XAML, headless local decode, no Loaded/Closing or audible playback.");
             return 0;
         }
         catch (Exception error)
@@ -61,14 +110,314 @@ internal static class Program
         }
     }
 
+    private static void CheckSourceSearchEntry(WindowFixture fixture)
+    {
+        var window = fixture.Window;
+        var directory = Directory.CreateTempSubdirectory("DDMusic-UiSources-");
+        var registry = new ScriptRegistry(directory.FullName, ScriptHost.ExecuteAsync);
+        Set(window, "_scripts", registry);
+        Set(window, "_bilibili", RuntimeHelpers.GetUninitializedObject(typeof(BilibiliApiClient)));
+        Set(window, "_playbackRevisions", new PlaybackRevisions());
+        Set(window, "_createdPlaylists", new ObservableCollection<PlaylistItem>());
+        Set(window, "_artistAlbums", new ObservableCollection<AlbumItem>());
+        Set(window, "_artistTopSongs9", new ObservableCollection<TrackItem>());
+        try
+        {
+            CheckAccountAndPreferences(fixture);
+            string sourceFile = Path.Combine(directory.FullName, "test.js");
+            File.WriteAllText(sourceFile, """
+                module.exports = { id:'ui-fixture', name:'测试曲库', apiVersion:1, qualities:['aac','flac'],
+                  async search(q) { return { tracks: [{ id:'one', title:q }], hasMore:false }; },
+                  getMediaSource() { return 'https://example.org/song.m4a'; }
+                };
+                """);
+            var imported = registry.ImportAsync(sourceFile, CancellationToken.None);
+            PumpUntil(() => imported.IsCompleted);
+            var plugin = imported.GetAwaiter().GetResult();
+            registry.Plugins.Add(new("lx-resolver-test", "测试取链脚本", "1.0", ["musicUrl"], [], Lx: true, LxSources: ["local"]));
+            ((AppSettings)Get(window, "_settings")!).BrowseProvider = plugin.Id;
+            Call(window, "LoadDiscoverAsync");
+            Check(fixture.Control<Grid>("HeroActionRow").Visibility == Visibility.Collapsed &&
+                  fixture.Control<Grid>("TrackListView").Visibility == Visibility.Collapsed,
+                "the search landing page suppresses empty result controls");
+            Call(window, "ManageSources_Click", window, new RoutedEventArgs());
+            Check(fixture.Control<ScrollViewer>("SourceSettingsScroll").Visibility == Visibility.Visible &&
+                  fixture.Control<ScrollViewer>("PreferencesScroll").Visibility == Visibility.Collapsed &&
+                  fixture.Control<Button>("SettingsBackBtn").Visibility == Visibility.Visible &&
+                  fixture.Control<TextBlock>("SettingsTitleText").Text == "JS 音源", "source manager is a settings subpage");
+
+            var rows = fixture.Control<ItemsControl>("InstalledSourcesList").Items.Cast<object>().ToArray();
+            Check(rows.Length == 2 && (bool)rows[0].GetType().GetProperty("HasAction")!.GetValue(rows[0])! &&
+                  (string)rows[1].GetType().GetProperty("ActionLabel")!.GetValue(rows[1])! == "查看平台",
+                "installed catalogue offers a search shortcut and a resolver exposes its declared platforms");
+            Call(window, "SettingsBack_Click", window, new RoutedEventArgs());
+            Check(fixture.Control<ScrollViewer>("PreferencesScroll").Visibility == Visibility.Visible, "source settings return to preferences");
+
+            fixture.Control<Button>("SourcePickerBtn").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var sourceMenu = fixture.Control<StackPanel>("ActionPopupItems");
+            var buttons = sourceMenu.Children.OfType<Button>().ToArray();
+            var choices = buttons.Select(System.Windows.Automation.AutomationProperties.GetName).ToArray();
+            Check(choices.Contains("B 站") && choices.Contains(plugin.Name) && !choices.Contains("测试取链脚本"),
+                "the search-box menu lists Bilibili and the imported searchable JS plugin");
+            Check(sourceMenu.Children.OfType<TextBlock>().Any(heading => heading.Text == "测试取链脚本"),
+                "the compatibility group uses the installed script name");
+            Check(fixture.Control<TextBlock>("SearchSourceText").Text == plugin.Name, "the search box names the active source");
+            buttons.Single(button => System.Windows.Automation.AutomationProperties.GetName(button) == "管理 JS 音源…")
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var overlay = fixture.Control<Grid>("SettingsOverlay");
+            Check(overlay.Visibility == Visibility.Visible &&
+                  fixture.Control<ScrollViewer>("PreferencesScroll").Visibility == Visibility.Collapsed &&
+                  fixture.Control<Button>("SettingsBackBtn").Visibility == Visibility.Collapsed &&
+                  fixture.Control<TextBlock>("SettingsTitleText").Margin.Left == 0,
+                "the search menu opens source management directly, with its title aligned to the content and no back button");
+
+            void LayoutSettings()
+            {
+                overlay.Measure(new Size(920, 600));
+                overlay.Arrange(new Rect(0, 0, 920, 600));
+                overlay.UpdateLayout();
+            }
+            LayoutSettings();
+            var glass = fixture.Control<Grid>("SettingsGlassClipHost");
+            double initialHeight = glass.ActualHeight;
+            Call(window, "SetSourceImportStatus", "已导入「测试取链脚本」。可在搜索框左侧切换平台。");
+            LayoutSettings();
+            Check(initialHeight > 0 && glass.ActualHeight > initialHeight &&
+                  glass.Clip is RectangleGeometry clip && clip.Rect.Size == glass.RenderSize,
+                "the glass clip grows with the real WPF settings layout when import status appears");
+            var list = fixture.Control<ItemsControl>("InstalledSourcesList");
+            var listBottom = list.TranslatePoint(new Point(0, list.ActualHeight), glass);
+            Check(list.ActualHeight > 0 && listBottom.Y < glass.ActualHeight - 8,
+                "installed source actions remain inside the padded dialog after import");
+            Call(window, "CloseSettings_Click", window, new RoutedEventArgs());
+            Check(Get(window, "_isSettingsOpen") is false &&
+                  fixture.Control<ScrollViewer>("PreferencesScroll").Visibility == Visibility.Collapsed &&
+                  Get(window, "_activeViewKey") is "discover",
+                "closing the direct source manager returns to the original page without opening preferences");
+
+            registry.Plugins[0] = plugin with { Enabled = false };
+            fixture.Control<Button>("SourcePickerBtn").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(fixture.Control<StackPanel>("ActionPopupItems").Children.OfType<Button>()
+                .Any(button => !button.IsEnabled && System.Windows.Automation.AutomationProperties.GetName(button) == "local（仅取链）"),
+                "a declared platform without a catalogue appears with a resolution-only label");
+            fixture.Control<Popup>("ActionPopup").IsOpen = false;
+            registry.Plugins[0] = plugin;
+
+            fixture.Control<TextBox>("SearchBox").Text = "试搜歌曲";
+            fixture.Control<Button>("SearchSubmitBtn").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => fixture.Control<ListBox>("TracksListBox").Items.Count == 1);
+            var result = (TrackItem)fixture.Control<ListBox>("TracksListBox").Items[0]!;
+            Check(result.Name == "试搜歌曲" && result.ProviderId == plugin.Id &&
+                  fixture.Control<Grid>("HeroActionRow").Visibility == Visibility.Visible &&
+                  fixture.Control<TextBlock>("ViewSubtitleText").Text == plugin.Name,
+                "the search button invokes the imported JS provider and displays its results");
+
+            registry.Plugins[1] = registry.Plugins[1] with
+            {
+                LxSources = ["wy", "tx", "kg", "kw", "mg", "qs"],
+                LxQualities = new() { ["kg"] = ["128k", "320k", "flac24bit"] }
+            };
+            fixture.Control<Button>("SourcePickerBtn").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var allPlatforms = fixture.Control<StackPanel>("ActionPopupItems").Children.OfType<Button>()
+                .Where(button => button.IsEnabled).Select(System.Windows.Automation.AutomationProperties.GetName).ToArray();
+            Check(new[] { "网易云", "QQ 音乐", "酷狗", "酷我", "咪咕", "汽水（链接）" }
+                .All(allPlatforms.Contains), "the search picker exposes all six declared test platforms");
+            fixture.Control<Popup>("ActionPopup").IsOpen = false;
+            CheckPlatformPicker(fixture, registry);
+            var catalogue = registry.FindCatalogue("kg")!;
+            ((AppSettings)Get(window, "_settings")!).BrowseProvider = catalogue.Id;
+            Call(window, "RefreshSourceButton");
+            Check(catalogue.Name == "酷狗" && fixture.Control<TextBlock>("SearchSourceText").Text == "酷狗",
+                "the selected search source displays the platform name alone");
+            registry.Plugins.Add(registry.Plugins[1] with { Id = "lx-alternate-test", Name = "另一个脚本" });
+            registry.ActiveLxResolverId = "lx-alternate-test";
+            fixture.Control<Button>("SourcePickerBtn").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(sourceMenu.Children.OfType<TextBlock>().Any(heading => heading.Text == "另一个脚本") &&
+                  sourceMenu.Children.OfType<Button>().Any(button => System.Windows.Automation.AutomationProperties.GetName(button) == "酷狗") &&
+                  catalogue.Name == "酷狗",
+                "changing the active script changes the group heading and preserves the plain platform name");
+            fixture.Control<Popup>("ActionPopup").IsOpen = false;
+            registry.ActiveLxResolverId = registry.Plugins[1].Id;
+
+            using var library = new LocalLibrary(Path.Combine(directory.FullName, "ui-library.db"));
+            long playlistId = library.Create("沉浸页来曲");
+            Set(window, "_library", library);
+            fixture.Select(result, [result]);
+            Call(window, "RefreshLocalPlaylists");
+            Call(window, "UpdateQualityBadgeTexts");
+            var add = fixture.Control<Button>("BigAddToPlaylistBtn");
+            var quality = fixture.Control<Button>("BigQualityBadge");
+            var lyrics = fixture.Control<Button>("LyricsActionsBtn");
+            Check(add.Visibility == Visibility.Visible && add.Height == quality.Height && add.Height == lyrics.Height,
+                "immersive quality, lyrics, and playlist actions have matching button heights");
+
+            string[] QualityChoices(TrackItem track)
+            {
+                fixture.Select(track, [track]);
+                quality.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var choices = fixture.Control<StackPanel>("ActionPopupItems").Children.OfType<Button>()
+                    .Select(System.Windows.Automation.AutomationProperties.GetName).ToArray();
+                fixture.Control<Popup>("ActionPopup").IsOpen = false;
+                return choices;
+            }
+            var lxTrack = new TrackItem
+            {
+                Id = 98, ProviderId = catalogue.Id, Source = MusicSource.Script,
+                ProviderData = System.Text.Json.JsonSerializer.SerializeToElement(new
+                {
+                    lxSource = "kg", lxMusicInfo = new
+                    {
+                        songmid = "98", types = new[] { new { type = "128k" }, new { type = "flac" }, new { type = "flac24bit" } }
+                    }
+                })
+            };
+            Check(QualityChoices(lxTrack).SequenceEqual(new[] { "最高可用", "MP3 128 kbps", "FLAC 24-bit" }),
+                "the playback popup shows the intersection of LX script and current recording qualities");
+            Check(QualityChoices(result).SequenceEqual(new[] { "最高可用" }),
+                "tracks without quality metadata show automatic selection without guessed options");
+            result.ProviderData = System.Text.Json.JsonSerializer.SerializeToElement(new { qualities = new[] { "aac" } });
+            Check(QualityChoices(result).SequenceEqual(new[] { "最高可用", "aac" }),
+                "ordinary JS can publish specific quality options for a track");
+            add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var picker = fixture.Control<Popup>("AddToPlaylistPopup");
+            Check(picker.ReadLocalValue(Popup.IsOpenProperty) is true && ReferenceEquals(picker.PlacementTarget, add) &&
+                  picker.Placement == PlacementMode.Top &&
+                  fixture.Control<TextBlock>("AddToPlaylistSongText").Text == result.Name,
+                "immersive add opens the original playlist picker for the current track");
+            var target = new Button { Tag = library.Playlists().Single(p => p.Id == playlistId) };
+            Call(window, "AddToPlaylistTarget_Click", target, new RoutedEventArgs());
+            Check(!picker.IsOpen && library.Tracks(playlistId).Single().ItemId == result.ItemId,
+                "the immersive add operation persists the song to the chosen local playlist");
+        }
+        finally
+        {
+            Call(window, "ResetSourcePage");
+            Set(window, "_bilibili", null);
+            Set(window, "_scripts", null);
+            Set(window, "_library", null);
+            foreach (var file in directory.EnumerateFiles()) file.Delete();
+            directory.Delete();
+        }
+        Console.WriteLine("PASS installed source capability, settings navigation, search picker, and actual JS search entry");
+    }
+
+    private static void CheckArtworkStyle(WindowFixture fixture)
+    {
+        var image = new Image { Style = (Style)fixture.Window.FindResource("TrackArtworkStyle") };
+        image.DataContext = Track(MusicSource.Bilibili, 1, "Landscape artwork");
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Check(image.Stretch == Stretch.Uniform, "Bilibili list and queue artwork fits without clipping");
+        image.DataContext = Track(MusicSource.Script, 1, "Square artwork");
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Check(image.Stretch == Stretch.UniformToFill, "recycled artwork still fills the cell for a JS source");
+        var playlist = new Image
+        {
+            Style = (Style)fixture.Window.FindResource("PlaylistArtworkStyle"),
+            DataContext = new PlaylistItem { CoverSource = MusicSource.Bilibili }
+        };
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Check(playlist.Stretch == Stretch.Uniform, "mixed playlist artwork preserves the full Bilibili landscape cover");
+        var wide = new WriteableBitmap(640, 360, 96, 96, PixelFormats.Bgra32, null);
+        var tall = new WriteableBitmap(360, 640, 96, 96, PixelFormats.Bgra32, null);
+        var frame = fixture.Control<Border>("BigCoverContainer");
+        var clip = fixture.Control<RectangleGeometry>("BigCoverClip");
+        var cover = fixture.Control<Image>("BigCoverImage");
+        Call(fixture.Window, "SetImmersiveArtwork", wide, TaskbarPreviewService.ArtworkStretch(MusicSource.Bilibili));
+        Call(fixture.Window, "UpdateFullscreenProportions");
+        Check(ReferenceEquals(cover.Source, wide) && cover.Stretch == Stretch.Uniform &&
+              Math.Abs(frame.Width / frame.Height - 16d / 9) < 0.0001 &&
+              clip.Rect.Size == new Size(frame.Width, frame.Height) && clip.RadiusX == 2 && clip.RadiusY == 2,
+            "Bilibili immersive cover and clip match the full 16:9 image after resizing");
+        Call(fixture.Window, "SetImmersiveArtwork", tall, TaskbarPreviewService.ArtworkStretch(MusicSource.Bilibili));
+        Check(Math.Abs(frame.Width / frame.Height - 9d / 16) < 0.0001 &&
+              clip.Rect.Size == new Size(frame.Width, frame.Height),
+            "Bilibili immersive frame uses the original proportions of portrait artwork");
+        Call(fixture.Window, "SetImmersiveArtwork", wide, TaskbarPreviewService.ArtworkStretch(MusicSource.Script));
+        Check(frame.Width == frame.Height && cover.Stretch == Stretch.UniformToFill && frame.CornerRadius == new CornerRadius(2),
+            "changing from Bilibili to JS restores the square immersive cover layout");
+        Console.WriteLine("PASS track artwork uses the source-specific stretch in the production XAML");
+    }
+
+    private static void CheckBilibiliSearchLayout(WindowFixture fixture)
+    {
+        var window = fixture.Window;
+        var table = fixture.Control<Grid>("TrackListView");
+        var list = fixture.Control<ListBox>("TracksListBox");
+        table.Visibility = Visibility.Visible;
+
+        void Layout()
+        {
+            table.Measure(new Size(920, 400));
+            table.Arrange(new Rect(0, 0, 920, 400));
+            table.UpdateLayout();
+        }
+
+        ContentPresenter Row(DependencyObject parent)
+        {
+            var pending = new Queue<DependencyObject>();
+            pending.Enqueue(parent);
+            while (pending.TryDequeue(out var element))
+            {
+                if (element is ContentPresenter presenter && ReferenceEquals(presenter.ContentTemplate, list.ItemTemplate))
+                    return presenter;
+                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(element); i++)
+                    pending.Enqueue(VisualTreeHelper.GetChild(element, i));
+            }
+            throw new InvalidOperationException("Could not find the production search result row");
+        }
+
+        var bili = Track(MusicSource.Bilibili, 1, "Bilibili search result");
+        bili.Album = "";
+        Set(window, "_activeViewKey", "search_bilibili_fixture");
+        Call(window, "ReplaceCurrentTracks", new List<TrackItem> { bili }, false);
+        Layout();
+        var row = Row((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0));
+        var image = (Image)list.ItemTemplate.FindName("TrackRowArtwork", row);
+        var frame = (Border)list.ItemTemplate.FindName("TrackRowCoverFrame", row);
+        Check(frame.ActualWidth == 36 && frame.ActualHeight == 36,
+            "Bilibili rows reserve the original square thumbnail while loading");
+        bili.CoverUrl = "https://i0.hdslb.com/bfs/archive/cover.jpg";
+        image.Source = new WriteableBitmap(640, 384, 96, 96, PixelFormats.Bgra32, null);
+        Layout();
+        Check(frame.ActualWidth == 36 && frame.ActualHeight == 36 &&
+              image.Stretch == Stretch.Uniform && frame.Clip is RectangleGeometry clip && clip.Rect.Size == frame.RenderSize,
+            "the Bilibili search frame stays square with rectangular artwork");
+        Check(CloudLitePlayer.Helpers.AsyncImage.GetUrl(image) == "https://i0.hdslb.com/bfs/archive/cover.jpg@96w.jpg",
+            "the Bilibili result image is bound to the CDN thumbnail URL");
+        var titleColumn = (ColumnDefinition)list.ItemTemplate.FindName("TrackRowTitleColumn", row);
+        var albumColumn = (ColumnDefinition)list.ItemTemplate.FindName("TrackRowAlbumColumn", row);
+        Check(titleColumn.Width == fixture.Control<ColumnDefinition>("TrackListHeaderTitleColumn").Width &&
+              albumColumn.ActualWidth == 0 && fixture.Control<TextBlock>("TrackListHeaderAlbum").Visibility == Visibility.Collapsed &&
+              fixture.Control<TextBlock>("TrackListHeaderArtist").Text == "UP 主",
+            "Bilibili results use the empty album column for the title while keeping the row aligned to the header");
+
+        bili.CoverUrl = "";
+        bili.Album = "Original video";
+        Call(window, "ReplaceCurrentTracks", new List<TrackItem> { bili }, false);
+        Layout();
+        row = Row((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0));
+        Check(((ColumnDefinition)list.ItemTemplate.FindName("TrackRowAlbumColumn", row)).ActualWidth > 0 &&
+              fixture.Control<TextBlock>("TrackListHeaderAlbum").Visibility == Visibility.Visible,
+            "search results with album metadata keep the album column");
+
+        Set(window, "_activeViewKey", "search_script_fixture");
+        Call(window, "ReplaceCurrentTracks", new List<TrackItem> { Track(MusicSource.Script, 2, "Script result") }, false);
+        Layout();
+        row = Row((ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0));
+        frame = (Border)list.ItemTemplate.FindName("TrackRowCoverFrame", row);
+        Check(frame.ActualWidth == 36 && frame.ActualHeight == 36 &&
+              fixture.Control<TextBlock>("TrackListHeaderArtist").Text == "歌手",
+            "ordinary search rows use square artwork and regular music columns");
+    }
+
     private static void CheckPlayingFlags(WindowFixture fixture)
     {
-        var ne = Track(MusicSource.Netease, 42, "NetEase 42");
-        var neCopy = Track(MusicSource.Netease, 42, "NetEase duplicate row");
-        var qq = Track(MusicSource.QQ, 42, "QQ 42");
-        var other = Track(MusicSource.Netease, 43, "Other");
-        var zeroNe = Track(MusicSource.Netease, 0, "NetEase zero");
-        var zeroQq = Track(MusicSource.QQ, 0, "QQ zero");
+        var ne = Track(MusicSource.Bilibili, 42, "NetEase 42");
+        var neCopy = Track(MusicSource.Bilibili, 42, "NetEase duplicate row");
+        var qq = Track(MusicSource.Script, 42, "QQ 42");
+        var other = Track(MusicSource.Bilibili, 43, "Other");
+        var zeroNe = Track(MusicSource.Bilibili, 0, "NetEase zero");
+        var zeroQq = Track(MusicSource.Script, 0, "QQ zero");
         TrackItem[] rows = [ne, neCopy, qq, other, zeroNe, zeroQq];
         fixture.SetRows(rows);
 
@@ -99,9 +448,9 @@ internal static class Program
 
     private static void CheckTrackChanges(WindowFixture fixture)
     {
-        var ne = Track(MusicSource.Netease, 42, "NetEase first");
-        var qq = Track(MusicSource.QQ, 42, "QQ second");
-        var other = Track(MusicSource.QQ, 43, "QQ third");
+        var ne = Track(MusicSource.Bilibili, 42, "NetEase first");
+        var qq = Track(MusicSource.Script, 42, "QQ second");
+        var other = Track(MusicSource.Script, 43, "QQ third");
         TrackItem[] rows = [ne, qq, other];
         fixture.SetRows(rows);
 
@@ -117,7 +466,7 @@ internal static class Program
         Console.WriteLine("PASS OnTrackChanged: source transition at ID 42 updates mini title, big title, window title, artists, album and rows");
 
         // 用另一个对象携带相同身份与不同元数据，证明去重按值且完整 UI 路径保持幂等。
-        var sameIdentity = Track(MusicSource.QQ, 42, "Duplicate callback metadata");
+        var sameIdentity = Track(MusicSource.Script, 42, "Duplicate callback metadata");
         var miniArtists = fixture.Control<ItemsControl>("MiniArtistsControl").ItemsSource;
         var bigArtists = fixture.Control<ItemsControl>("BigArtistsControl").ItemsSource;
         Set(fixture.Window, "_desktopLyricIndex", 17);
@@ -128,7 +477,7 @@ internal static class Program
             "same source + ID preserves artist item sources");
         Check((int)Get(fixture.Window, "_desktopLyricIndex")! == 17,
             "same source + ID skips the UI reset path");
-        Check(fixture.Window.TaskbarItemInfo.Description == $"{sameIdentity.Name} — {sameIdentity.Artists} | PureTune",
+        Check(fixture.Window.TaskbarItemInfo.Description == $"{sameIdentity.Name} — {sameIdentity.Artists} | 咚咚音乐",
             "duplicate callback still reaches the real preview service before UI deduplication");
 
         fixture.Select(other, rows);
@@ -141,8 +490,8 @@ internal static class Program
 
     private static void CheckZeroTrackChanges(WindowFixture fixture)
     {
-        var ne = Track(MusicSource.Netease, 0, "NetEase zero first");
-        var qq = Track(MusicSource.QQ, 0, "QQ zero second");
+        var ne = Track(MusicSource.Bilibili, 0, "NetEase zero first");
+        var qq = Track(MusicSource.Script, 0, "QQ zero second");
         TrackItem[] rows = [ne, qq];
         fixture.SetRows(rows);
         // 第一次回调就是 Id=0，揭露 long 字段默认值造成的错误早退。
@@ -162,10 +511,10 @@ internal static class Program
         using var pending = new CancellationTokenSource();
         var window = fixture.Window;
         var keyType = Nullable.GetUnderlyingType(Field(window, "_audioPrefetchKey").FieldType)!;
-        var key = Activator.CreateInstance(keyType, MusicSource.QQ, 42L, AudioQuality.ExHigh, 0, -1L, -1)!;
+        var key = Activator.CreateInstance(keyType, MusicSource.Script, 42L, "exhigh", 0, "script", -1L)!;
         var prefetchedType = Field(window, "_prefetchedUrl").FieldType;
         var resolutionType = prefetchedType.GetConstructors().Single().GetParameters()[0].ParameterType;
-        var resolution = Activator.CreateInstance(resolutionType, [key, "https://fixture.invalid/audio", AudioQuality.ExHigh, null])!;
+        var resolution = Activator.CreateInstance(resolutionType, [key, "https://fixture.invalid/audio", "exhigh", null, null])!;
         var prefetched = Activator.CreateInstance(prefetchedType, resolution, DateTime.UtcNow)!;
         Set(window, "_prefetchRevision", 7);
         Set(window, "_prefetchedUrl", prefetched);
@@ -189,7 +538,7 @@ internal static class Program
     {
         var window = fixture.Window;
         var player = (AudioPlayerService)Get(window, "_player")!;
-        var track = Track(MusicSource.Netease, 51, "Interrupted track");
+        var track = Track(MusicSource.Bilibili, 51, "Interrupted track");
         track.DurationMs = 100000;
         fixture.Select(track, [track]);
         using var parent = new CancellationTokenSource();
@@ -245,12 +594,14 @@ internal static class Program
             Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => frame.Continue = false));
             Dispatcher.PushFrame(frame);
         }
-        if (!completed()) throw new TimeoutException("MainWindow reconnect did not settle");
+        if (!completed()) throw new TimeoutException("MainWindow test operation did not settle");
     }
 
     private static TrackItem Track(MusicSource source, long id, string name) => new()
     {
         Source = source,
+        ProviderId = source == MusicSource.Bilibili ? "bilibili" : "script",
+        ItemId = id.ToString(),
         Id = id,
         Name = name,
         Artists = name + " artist",
@@ -261,7 +612,7 @@ internal static class Program
     {
         Check(fixture.Control<TextBlock>("MiniTitleText").Text == track.Name, $"mini title displays {track.Name}");
         Check(fixture.Control<TextBlock>("BigTitleText").Text == track.Name, $"big title displays {track.Name}");
-        Check(fixture.Window.Title == $"{track.Name} - {track.Artists} | PureTune", $"window title displays {track.Name}");
+        Check(fixture.Window.Title == $"{track.Name} - {track.Artists} | 咚咚音乐", $"window title displays {track.Name}");
         Check(ReferenceEquals(fixture.Control<ItemsControl>("MiniArtistsControl").ItemsSource, track.ArtistList) &&
               ReferenceEquals(fixture.Control<ItemsControl>("BigArtistsControl").ItemsSource, track.ArtistList),
             $"both artist controls display {track.Name}");
@@ -312,7 +663,8 @@ internal static class Program
                 typeof(Window).GetConstructor(Type.EmptyTypes)!.Invoke(Window, BindingFlags.Default, null, [], null);
                 Set(Window, "_player", _player);
                 Set(Window, "_settings", new AppSettings());
-                Set(Window, "_likedSongIds", new HashSet<long>());
+                Set(Window, "_favorites", new HashSet<(string Provider, string Item)>());
+                Set(Window, "_musicFolders", new ObservableCollection<MusicFolder>());
                 Set(Window, "_allTracksInView", new List<TrackItem>());
                 Set(Window, "_initializingSettings", true);
                 Set(Window, "_syncingVolume", true);
@@ -357,7 +709,7 @@ internal static class Program
         {
             Check(!Window.IsLoaded && !Window.IsVisible && new WindowInteropHelper(Window).Handle == IntPtr.Zero && _loaded == 0 && _closing == 0,
                 "fixture never shows a window, creates an HWND, or runs Loaded/Closing");
-            Check(Get(Window, "_api") == null && Get(Window, "_qq") == null && Get(Window, "_imageCache") == null,
+            Check(Get(Window, "_bilibili") == null && Get(Window, "_scripts") == null && Get(Window, "_imageCache") == null,
                 "fixture never constructs music HTTP clients or the disk image cache");
             Check(!((DispatcherTimer)Get(_player, "_timer")!).IsEnabled && !_player.IsPlaying,
                 "fixture never starts playback or its position timer");

@@ -1,4 +1,4 @@
-using System.IO;
+using System.Runtime.InteropServices;
 using CloudLitePlayer.Models;
 using ManagedBass;
 using ManagedBass.Mix;
@@ -8,7 +8,7 @@ namespace CloudLitePlayer.Services;
 /// <summary>
 /// 基于 BASS + BASSmix + BASSFLAC 的极低内存真·无缝连播（Gapless Playback）引擎：
 /// - 模块 1：单一常开 48kHz Stereo Float32 BASSmix 混音输出流（MixerNonStop），整个生命周期绝不关停或重开声卡，自动重采样任意采样率。
-/// - 模块 2：剩余 ~14s 按需打开下一首 HTTP 断点流（仅预缓冲 ~200KB，零磁盘写入，自动带 QQ Referer）。
+/// - 模块 2：剩余 ~14s 按需打开下一首 HTTP 断点流（预热音频解码句柄）。
 /// - 模块 3：双解码句柄（Current / Next）热切换；在 BASS 原生 C 混音线程的 SyncFlags.Mixtime EOF 回调里，
 ///   将 Next 句柄的第 0 个样本紧接在 Current 最后一个样本之后直接写入同一音频缓冲区（0.000ms 停顿）。
 /// - 模块 4：BASS 内置 MP3 LAME/Xing 头与 M4A elst 原子裁剪 + FLAC 原生无损解码，首尾波形严丝合缝。
@@ -172,6 +172,9 @@ public sealed class BassGaplessEngine : IDisposable
     private static bool SameTrack(TrackItem? left, TrackItem right) =>
         left != null && left.Id == right.Id && left.Source == right.Source;
 
+    internal bool OutputReady => _initialized;
+    internal bool EnsureOutput() { lock (_lock) return EnsureInitialized(); }
+
     private bool EnsureInitialized()
     {
         if (_initialized) return true;
@@ -198,14 +201,7 @@ public sealed class BassGaplessEngine : IDisposable
                 }
             }
 
-            // 加载官方 bassflac.dll 插件（原生无损 FLAC 解码；优先按短名加载以兼容单文件自解压目录）
-            _flacPlugin = Bass.PluginLoad("bassflac.dll");
-            if (_flacPlugin == 0)
-            {
-                string flacPath = Path.Combine(AppContext.BaseDirectory, "bassflac.dll");
-                if (File.Exists(flacPath))
-                    _flacPlugin = Bass.PluginLoad(flacPath);
-            }
+            _flacPlugin = LoadFlacPlugin();
             DiagnosticLogger.Info("BASS", $"Loaded bassflac.dll (handle={_flacPlugin})");
 
             // 创建全局唯一、常开的 48kHz Stereo Float32 混音输出流（MixerNonStop 确保切歌/暂停绝不关声卡）
@@ -234,6 +230,16 @@ public sealed class BassGaplessEngine : IDisposable
         }
     }
 
+    private static int LoadFlacPlugin()
+    {
+        const string library = "bassflac.dll";
+        // The .NET loader searches the single-file extraction directory. BASS can then find the loaded module by name.
+        if (!NativeLibrary.TryLoad(library, typeof(BassGaplessEngine).Assembly, null, out var module))
+            return 0;
+        try { return Bass.PluginLoad(library); }
+        finally { NativeLibrary.Free(module); }
+    }
+
     private void ApplyMixerVolume()
     {
         int m = _mixer;
@@ -241,29 +247,29 @@ public sealed class BassGaplessEngine : IDisposable
             Bass.ChannelSetAttribute(m, ChannelAttribute.Volume, _isMuted ? 0f : _volume);
     }
 
-    private static int CreateDecodeStream(TrackItem track, string url, bool isLocalFile, out double durationSec, out Errors lastErr)
+    private static int CreateDecodeStream(TrackItem track, string url, bool isLocalFile, out double durationSec, out Errors lastErr,
+        CancellationToken ct, Func<CancellationToken, int>? openStreaming)
     {
         durationSec = track.DurationMs > 0 ? track.DurationMs / 1000.0 : 0;
         lastErr = Errors.OK;
 
         int handle;
-        if (isLocalFile)
+        if (openStreaming != null)
+        {
+            handle = openStreaming(ct);
+        }
+        else if (isLocalFile)
         {
             handle = Bass.CreateStream(url, 0, 0, BassFlags.Decode | BassFlags.Float | BassFlags.Prescan);
         }
         else
         {
-            // 按实际 URL 域名决定自定义 Header（避免 QQ→网易云兜底直链误带 y.qq.com Referer 被 403）
-            bool isQqCdn = PlaybackPreparation.IsQqCdnUrl(url);
-            string bassUrl = isQqCdn
-                ? $"{url}\r\nReferer: https://y.qq.com/\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n"
-                : url;
-            handle = Bass.CreateStream(bassUrl, 0, BassFlags.Decode | BassFlags.Float, null, IntPtr.Zero);
+            handle = Bass.CreateStream(url, 0, BassFlags.Decode | BassFlags.Float, null, IntPtr.Zero);
         }
 
         if (handle == 0)
         {
-            lastErr = Bass.LastError;
+            lastErr = openStreaming == null ? Bass.LastError : Errors.FileOpen;
             return 0;
         }
 
@@ -279,7 +285,8 @@ public sealed class BassGaplessEngine : IDisposable
     /// <summary>
     /// 后台预取下一首解码流（仅拉取文件头与开头约 200KB 缓冲即待命，零磁盘写入）。
     /// </summary>
-    public async Task<bool> PreloadNextAsync(TrackItem track, string url, bool isLocalFile, CancellationToken ct, Func<bool>? isValid = null)
+    public async Task<bool> PreloadNextAsync(TrackItem track, string url, bool isLocalFile, CancellationToken ct, Func<bool>? isValid = null,
+        Func<CancellationToken, int>? openStreaming = null)
     {
         if (_disposed || string.IsNullOrEmpty(url))
             return false;
@@ -302,7 +309,7 @@ public sealed class BassGaplessEngine : IDisposable
         await Task.Run(() =>
         {
             if (ct.IsCancellationRequested || _disposed) return;
-            newHandle = CreateDecodeStream(track, url, isLocalFile, out newDur, out err);
+            newHandle = CreateDecodeStream(track, url, isLocalFile, out newDur, out err, ct, openStreaming);
         }, ct).ConfigureAwait(false);
 
         if (newHandle == 0)
@@ -349,7 +356,8 @@ public sealed class BassGaplessEngine : IDisposable
     /// <summary>
     /// 播放指定曲目：命中已预热的 Next 句柄则 0ms 热切换；否则后台打开解码流并无缝接入单一常开混音器。
     /// </summary>
-    public async Task<bool> PlayAsync(TrackItem track, string url, bool isLocalFile, TimeSpan? startPosition, bool startPlaying, CancellationToken ct, Func<bool>? isValid = null, long playbackGeneration = 0)
+    public async Task<bool> PlayAsync(TrackItem track, string url, bool isLocalFile, TimeSpan? startPosition, bool startPlaying,
+        CancellationToken ct, Func<bool>? isValid = null, long playbackGeneration = 0, Func<CancellationToken, int>? openStreaming = null)
     {
         if (_disposed || ct.IsCancellationRequested) return false;
 
@@ -411,7 +419,7 @@ public sealed class BassGaplessEngine : IDisposable
             await Task.Run(() =>
             {
                 if (ct.IsCancellationRequested || _disposed) return;
-                newHandle = CreateDecodeStream(track, url, isLocalFile, out newDur, out err);
+                newHandle = CreateDecodeStream(track, url, isLocalFile, out newDur, out err, ct, openStreaming);
             }, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -436,7 +444,7 @@ public sealed class BassGaplessEngine : IDisposable
         {
             long bytePos = Bass.ChannelSeconds2Bytes(newHandle, pos.TotalSeconds);
             bool positioned = bytePos >= 0 && Bass.ChannelSetPosition(newHandle, bytePos, PositionFlags.Bytes);
-            if (!positioned && !isLocalFile)
+            if (!positioned && !isLocalFile && openStreaming == null)
             {
                 // HTTP 刚开流时目标字节可能尚未可用；每 50ms 重试，最长 12 秒。
                 // 定位成功前保持解码流脱离混音器，避免恢复播放漏出 00:00 音频。
@@ -650,7 +658,41 @@ public sealed class BassGaplessEngine : IDisposable
         lock (_lock) _playWhenReady = playWhenReady;
     }
 
-    public void Pause()
+    internal (string Badge, string Details)? DescribeAudio(TrackItem track)
+    {
+        lock (_lock)
+        {
+            if (_currentHandle == 0 || !SameTrack(_currentTrack, track) ||
+                !Bass.ChannelGetInfo(_currentHandle, out var info)) return null;
+            string? codec = info.ChannelType switch
+            {
+                ChannelType.MP3 => "MP3",
+                ChannelType.FLAC or ChannelType.FLAC_OGG => "FLAC",
+                ChannelType.AAC => "AAC",
+                ChannelType.ALAC => "ALAC",
+                ChannelType.OPUS => "Opus",
+                ChannelType.OGG => "Vorbis",
+                ChannelType.Wave or ChannelType.WavePCM or ChannelType.WaveFloat => "WAV",
+                _ => null
+            };
+            string? depth = info.OriginalResolution > 0 && codec is "FLAC" or "ALAC" or "WAV"
+                ? $"{info.OriginalResolution}-bit" : null;
+            string? bitrate = Bass.ChannelGetAttribute(_currentHandle, ChannelAttribute.Bitrate, out float rate) && rate > 0 && float.IsFinite(rate)
+                ? $"{Math.Round(rate):0} kbps" : null;
+            string? frequency = info.Frequency > 0 ? $"{info.Frequency / 1000d:0.###} kHz" : null;
+            string[] details = new[] { codec, depth, bitrate, frequency }.OfType<string>().ToArray();
+            if (details.Length == 0) return null;
+            string badge = string.Join(" ", new[] { codec, depth ?? bitrate ?? frequency }.OfType<string>());
+            return (badge, string.Join(" · ", details));
+        }
+    }
+
+    internal void RestoreCurrentGeneration(long generation)
+    {
+        lock (_lock) _currentGeneration = generation;
+    }
+
+    public void Pause(bool flush = false)
     {
         lock (_lock)
         {
@@ -658,6 +700,8 @@ public sealed class BassGaplessEngine : IDisposable
             _isPlaying = false;
             if (_currentHandle != 0)
                 BassMix.ChannelFlags(_currentHandle, BassFlags.MixerChanPause, BassFlags.MixerChanPause);
+            if (flush && _mixer != 0)
+                Bass.ChannelSetPosition(_mixer, 0, PositionFlags.Bytes);
         }
     }
 
@@ -736,22 +780,19 @@ public sealed class BassGaplessEngine : IDisposable
             _ = Task.Run(() => Bass.StreamFree(oldNext));
     }
 
-    public void Seek(TimeSpan position)
+    public bool Seek(TimeSpan position)
     {
         lock (_lock)
         {
-            if (_currentHandle == 0) return;
+            if (_currentHandle == 0) return false;
             double targetSec = Math.Max(0, position.TotalSeconds);
             if (_currentDurationSec > 0 && targetSec > _currentDurationSec)
                 targetSec = _currentDurationSec;
 
             long bytePos = Bass.ChannelSeconds2Bytes(_currentHandle, targetSec);
-            if (bytePos >= 0)
-            {
-                BassMix.ChannelSetPosition(_currentHandle, bytePos, PositionFlags.Bytes);
-                if (_mixer != 0)
-                    Bass.ChannelSetPosition(_mixer, 0, PositionFlags.Bytes);
-            }
+            if (bytePos < 0 || !BassMix.ChannelSetPosition(_currentHandle, bytePos, PositionFlags.Bytes)) return false;
+            if (_mixer != 0) Bass.ChannelSetPosition(_mixer, 0, PositionFlags.Bytes);
+            return true;
         }
     }
 

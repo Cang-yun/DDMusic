@@ -77,7 +77,7 @@ public static partial class LrcParser
             if (string.IsNullOrEmpty(text))
                 continue;
 
-            // QQ 音乐译文里常用 "//" 占空行（如词曲信息行），过滤掉避免显示无意义的 "//"
+            // 有些译文用 "//" 占空行（如词曲信息行），过滤掉避免显示无意义的 "//"
             if (isTranslation && (text == "//" || text == "/"))
                 continue;
 

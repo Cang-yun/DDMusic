@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using CloudLitePlayer.Helpers;
 
 namespace CloudLitePlayer.Effects;
 
@@ -12,7 +13,7 @@ public sealed class LiquidGlassRefractionEffect : ShaderEffect
 {
     private static readonly PixelShader SharedPixelShader = new()
     {
-        UriSource = new Uri("pack://application:,,,/PureTune;component/Shaders/LiquidGlassRefraction.ps", UriKind.Absolute)
+        UriSource = new Uri($"pack://application:,,,/{AppInfo.Name};component/Shaders/LiquidGlassRefraction.ps", UriKind.Absolute)
     };
 
     public static readonly DependencyProperty InputProperty =
@@ -23,21 +24,21 @@ public sealed class LiquidGlassRefractionEffect : ShaderEffect
             nameof(ControlSize),
             typeof(Point),
             typeof(LiquidGlassRefractionEffect),
-            new UIPropertyMetadata(new Point(720.0, 56.0), PixelShaderConstantCallback(0)));
+            new UIPropertyMetadata(new Point(720.0, UiMetrics.PlayerHeight), PixelShaderConstantCallback(0)));
 
     public static readonly DependencyProperty CornerRadiusProperty =
         DependencyProperty.Register(
             nameof(CornerRadius),
             typeof(double),
             typeof(LiquidGlassRefractionEffect),
-            new UIPropertyMetadata(28.0, PixelShaderConstantCallback(1)));
+            new UIPropertyMetadata(UiMetrics.PanelRadius, PixelShaderConstantCallback(1)));
 
     public static readonly DependencyProperty BevelWidthProperty =
         DependencyProperty.Register(
             nameof(BevelWidth),
             typeof(double),
             typeof(LiquidGlassRefractionEffect),
-            new UIPropertyMetadata(14.0, PixelShaderConstantCallback(2)));
+            new UIPropertyMetadata(UiMetrics.PanelRadius, PixelShaderConstantCallback(2)));
 
     public static readonly DependencyProperty RefractionStrengthProperty =
         DependencyProperty.Register(

@@ -11,13 +11,11 @@ namespace CloudLitePlayer;
 
 public partial class App : Application
 {
-    public const string ShowInstanceMessageName = "PureTune_ShowExistingInstance_v1";
-    private const string SingleInstanceMutexName = @"Local\PureTune_SingleInstance_Mutex_v1";
+    public const string ShowInstanceMessageName = AppInfo.Id + "_ShowExistingInstance_v1";
+    internal const string SingleInstanceMutexName = @"Local\" + AppInfo.Id + "_SingleInstance_Mutex_v1";
     private static readonly IntPtr HWND_BROADCAST = new(0xFFFF);
 
-    private static readonly string AppDataDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "CloudLitePlayer");
+    private static readonly string AppDataDir = MediaIdentity.DataDirectory;
 
     private static readonly string CrashLogPath = Path.Combine(AppDataDir, "crash.log");
 
@@ -26,13 +24,20 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (e.Args.Contains(ScriptHost.Argument, StringComparer.Ordinal))
+        {
+            Task.Run(ScriptHost.RunAsync).GetAwaiter().GetResult();
+            Shutdown(0);
+            return;
+        }
+
         InstallGlobalExceptionHandlers();
 
         var exeName = Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? string.Empty);
-        bool isInstallerMode =
+        bool isInstallerMode = !MediaIdentity.IsPortable && (
             e.Args.Any(a => a.Equals("--install", StringComparison.OrdinalIgnoreCase)) ||
             exeName.Contains("安装包", StringComparison.OrdinalIgnoreCase) ||
-            exeName.Contains("Setup", StringComparison.OrdinalIgnoreCase);
+            exeName.Contains("Setup", StringComparison.OrdinalIgnoreCase));
 
         if (!isInstallerMode)
         {

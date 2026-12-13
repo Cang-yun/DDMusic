@@ -43,7 +43,7 @@ internal sealed class TaskbarPreviewService : IDisposable
         _next = CreateButton("下一首", CreateButtonImage("IconNextGeometry"), next);
         _itemInfo = new TaskbarItemInfo
         {
-            Description = "PureTune · 尚未播放歌曲",
+            Description = $"{AppInfo.Name} · 尚未播放歌曲",
             ThumbButtonInfos = new ThumbButtonInfoCollection { _previous, _playPause, _next }
         };
         window.TaskbarItemInfo = _itemInfo;
@@ -72,14 +72,13 @@ internal sealed class TaskbarPreviewService : IDisposable
         var drawing = new DrawingGroup();
         using (var dc = drawing.Open())
         {
-            // 固定深色底使图标在 Windows 的浅色、深色任务栏上都清晰可见。
-            dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromRgb(36, 36, 44)), null,
-                new Rect(0, 0, 28, 28), 5, 5);
+            // 保留固定画布，悬停和按下由 Windows 任务栏绘制。
+            dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, 28, 28));
             if (_window.TryFindResource(resourceKey) is Geometry geometry)
             {
                 dc.PushTransform(new TranslateTransform(4, 4));
                 dc.PushTransform(new ScaleTransform(20.0 / 24, 20.0 / 24));
-                dc.DrawGeometry(Brushes.White, null, geometry);
+                dc.DrawGeometry((Brush)_window.FindResource("ThemeIconFill"), null, geometry);
                 dc.Pop();
                 dc.Pop();
             }
@@ -97,7 +96,7 @@ internal sealed class TaskbarPreviewService : IDisposable
             _track = track;
             _cover = null; // 新封面到达之前不展示上一首的封面。
         }
-        _itemInfo.Description = $"{track.Name} — {track.Artists} | PureTune";
+        _itemInfo.Description = $"{track.Name} — {track.Artists} | {AppInfo.Name}";
         _previous.IsEnabled = _playPause.IsEnabled = _next.IsEnabled = true;
         InvalidatePreview();
     }
@@ -177,19 +176,27 @@ internal sealed class TaskbarPreviewService : IDisposable
     private BitmapSource RenderCover(int maximumWidth, int maximumHeight)
     {
         int size = Math.Clamp(Math.Min(maximumWidth, maximumHeight), 1, 512);
+        return RenderArtwork(_cover, _window.Icon, _track?.Source ?? MusicSource.Unknown, size);
+    }
+
+    internal static Stretch ArtworkStretch(MusicSource source) =>
+        source == MusicSource.Bilibili ? Stretch.Uniform : Stretch.UniformToFill;
+
+    internal static BitmapSource RenderArtwork(ImageSource? cover, ImageSource? icon, MusicSource source, int size)
+    {
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
             dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(18, 18, 24)), null, new Rect(0, 0, size, size));
-            if (_cover != null)
+            if (cover != null)
             {
-                var brush = new ImageBrush(_cover) { Stretch = Stretch.UniformToFill };
+                var brush = new ImageBrush(cover) { Stretch = ArtworkStretch(source) };
                 dc.DrawRectangle(brush, null, new Rect(0, 0, size, size));
             }
-            else if (_window.Icon != null)
+            else if (icon != null)
             {
                 double inset = size * 0.22;
-                dc.DrawImage(_window.Icon, new Rect(inset, inset, size - 2 * inset, size - 2 * inset));
+                dc.DrawImage(icon, new Rect(inset, inset, size - 2 * inset, size - 2 * inset));
             }
         }
         var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);

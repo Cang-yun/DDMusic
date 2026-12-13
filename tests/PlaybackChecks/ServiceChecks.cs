@@ -39,6 +39,20 @@ internal static class ServiceChecks
         StaleEof(promote: true, delayWorker: true);
         StaleEof(promote: false, delayWorker: true);
         NormalEofAndHotSwap();
+        using (var player = new AudioPlayerService())
+        {
+            var queue = new[] { Track(10), Track(11), Track(12), Track(13) };
+            player.SetQueueAndSelect(queue, queue[0]);
+            player.Mode = PlayMode.SingleLoop;
+            Check(player.SelectAfterFailure(new HashSet<long> { 10 }) == queue[1] && player.Mode == PlayMode.SingleLoop,
+                "failed single loop advances without changing mode");
+            player.Mode = PlayMode.Shuffle;
+            Check(player.SelectAfterFailure(new HashSet<long> { 10, 11 })?.Id is 12 or 13,
+                "shuffle failure never revisits attempted tracks");
+            Check(player.SelectAfterFailure(new HashSet<long> { 11, 12, 13 }) == null, "third consecutive failure stops");
+            player.SetQueueAndSelect([queue[0]], queue[0]);
+            Check(player.SelectAfterFailure(new HashSet<long> { 10 }) == null, "one bad song cannot loop forever");
+        }
         PreloadInvalidation(mode: true);
         PreloadInvalidation(mode: false);
         SessionRecovery(pause: false, quality: false);
@@ -46,6 +60,8 @@ internal static class ServiceChecks
         SessionRecovery(pause: true, quality: true);
         QualityIntent(resume: false);
         QualityIntent(resume: true);
+        DirectQualitySwitch(fail: false);
+        DirectQualitySwitch(fail: true);
         PendingIntentAndCancel();
         RetryEndsWithoutUrl();
         PausedAndReorderedEof();
@@ -198,18 +214,18 @@ internal static class ServiceChecks
         try
         {
             var pending = PlaybackPreparation.PrepareAsync(
-                () => new PlaybackCacheKey(MusicSource.Netease, a.Id, AudioQuality.ExHigh, 0, session),
-                (key, _) => { resolves++; return Task.FromResult(new PlaybackResolution(key, "local-" + key.NeteaseSessionRevision)); },
+                () => new PlaybackCacheKey(MusicSource.Bilibili, a.Id, "exhigh", 0, "bilibili", session),
+                (key, _) => { resolves++; return Task.FromResult(new PlaybackResolution(key, "local-" + key.SessionRevision)); },
                 async (value, ct) =>
                 {
                     Need(Ui.CheckAccess(), "prepare starts on UI");
-                    bool Valid() => value.Key.NeteaseSessionRevision == Interlocked.Read(ref session);
+                    bool Valid() => value.Key.SessionRevision == Interlocked.Read(ref session);
                     bool attached = quality
                         ? await service.SwitchQualityKeepingPositionAsync(a, value.Url!, TimeSpan.FromSeconds(30), service.IsPlaying, true, Valid, ct)
                         : await service.PlayUrlAsync(a, value.Url!, true, isValid: Valid, cancellationToken: ct);
                     Need(Ui.CheckAccess(), "attach await returns to UI");
                     return attached ? value : value with { Url = null, Error = "open failed" };
-                }, key => key.NeteaseSessionRevision == Interlocked.Read(ref session), request.Token);
+                }, key => key.SessionRevision == Interlocked.Read(ref session), request.Token);
             Need(opening.Wait(TimeSpan.FromSeconds(5)), "recovery initial open");
             if (pause) service.TogglePlayPause();
             if (!quality) Check(!service.IsPlaying && !engine.HasLoadedTrack(a), "pending initial open does not advertise Playing without an attached stream");
@@ -222,6 +238,31 @@ internal static class ServiceChecks
                 $"{(quality ? "quality" : "initial")} revision retry preserves latest {(pause ? "pause" : "play")} intent through native attach");
         }
         finally { release.Set(); Bass.Creating = null; }
+    }
+
+    private static void DirectQualitySwitch(bool fail)
+    {
+        using var service = new AudioPlayerService();
+        var song = Track(129);
+        var engine = Engine(service);
+        service.SetQueueAndSelect([song], song);
+        Need(Wait(service.PlayUrlAsync(song, "old-quality", true)), "old quality attached");
+        int oldHandle = Handle(engine);
+        service.Seek(TimeSpan.FromSeconds(30));
+
+        service.BeginQualitySwitch(song);
+        Check(Paused(engine) && service.Position == TimeSpan.FromSeconds(30) && service.PlayWhenReady && !service.IsPlaying,
+            "choosing another quality silences the old audio immediately and keeps position and play intent");
+        bool attached = Wait(service.SwitchQualityKeepingPositionAsync(song, "new-quality", service.Position,
+            service.PlayWhenReady, isLocalFile: fail, openStreaming: fail ? _ => 0 : _ =>
+                Bass.CreateStream("new-quality", 0, BassFlags.Decode, null, IntPtr.Zero)));
+        service.EndQualitySwitch(song, attached);
+        Check(service.IsPlaying && !Paused(engine) && service.Position == TimeSpan.FromSeconds(30) &&
+            (fail ? !attached && Handle(engine) == oldHandle : attached && Handle(engine) != oldHandle),
+            fail ? "failed quality change resumes the previous audio at the frozen position" :
+                "successful quality change attaches the new decoder at the frozen position");
+        Check(service.DescribeAudio(song)?.Badge == "MP3 320 kbps",
+            "actual quality is derived from the active decoder when the source gives no quality metadata");
     }
 
     private static void QualityIntent(bool resume)
@@ -300,12 +341,12 @@ internal static class ServiceChecks
         try
         {
             var pending = PlaybackPreparation.PrepareAsync(
-                () => new PlaybackCacheKey(MusicSource.Netease, a.Id, AudioQuality.ExHigh, 0, session),
+                () => new PlaybackCacheKey(MusicSource.Bilibili, a.Id, "exhigh", 0, "bilibili", session),
                 (key, _) => Task.FromResult(new PlaybackResolution(key, ++resolves == 1 ? "first" : null)),
                 async (value, ct) => await service.PlayUrlAsync(a, value.Url!, true,
-                    isValid: () => value.Key.NeteaseSessionRevision == session, cancellationToken: ct)
+                    isValid: () => value.Key.SessionRevision == session, cancellationToken: ct)
                         ? value : value with { Url = null },
-                key => key.NeteaseSessionRevision == session, request.Token);
+                key => key.SessionRevision == session, request.Token);
             Need(opening.Wait(TimeSpan.FromSeconds(5)), "empty retry open");
             session++;
             release.Set();

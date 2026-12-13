@@ -31,6 +31,8 @@ internal static class Program
         using var stream = typeof(Program).Assembly.GetManifestResourceStream("AppIconResources.xaml")!;
         var document = XDocument.Load(stream);
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        string silver = document.Descendants().Single(e => (string?)e.Attribute(x + "Key") == "AccentColor").Value;
+        app.Resources["ThemeIconFill"] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(silver));
         var icons = new Dictionary<string, Geometry>();
         foreach (string name in new[] { "Prev", "Play", "Pause", "Next" })
         {
@@ -58,10 +60,9 @@ internal static class Program
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
-            dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromRgb(36, 36, 44)), null, new Rect(0, 0, 28, 28), 5, 5);
             var transformed = geometry.Clone();
             transformed.Transform = new MatrixTransform(20.0 / 24, 0, 0, 20.0 / 24, 4, 4);
-            dc.DrawGeometry(Brushes.White, null, transformed);
+            dc.DrawGeometry(new SolidColorBrush(Color.FromRgb(224, 225, 227)), null, transformed);
         }
         return Pixels(visual);
     }
@@ -97,6 +98,30 @@ internal static class Program
         var pixel = new byte[4];
         bitmap.CopyPixels(new Int32Rect(80, 80, 1, 1), pixel, 4, 0);
         return pixel;
+    }
+
+    private static void CheckWideArtwork()
+    {
+        const int width = 80, height = 40;
+        var pixels = new byte[width * height * 4];
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+            {
+                int offset = (y * width + x) * 4;
+                pixels[offset] = x >= width - 10 ? (byte)255 : (byte)0;
+                pixels[offset + 2] = x < 10 ? (byte)255 : (byte)0;
+                pixels[offset + 3] = 255;
+            }
+        var wide = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
+        var result = TaskbarPreviewService.RenderArtwork(wide, null, MusicSource.Bilibili, 80);
+        var pixel = new byte[4];
+        result.CopyPixels(new Int32Rect(3, 40, 1, 1), pixel, 4, 0);
+        Check(pixel[2] == 255, "Bilibili preview retains the far left of the cover");
+        result.CopyPixels(new Int32Rect(76, 40, 1, 1), pixel, 4, 0);
+        Check(pixel[0] == 255, "Bilibili preview retains the far right of the cover");
+        result.CopyPixels(new Int32Rect(40, 4, 1, 1), pixel, 4, 0);
+        Check(pixel.AsSpan().SequenceEqual(new byte[] { 24, 18, 18, 255 }), "wide cover is centered with a solid letterbox");
+        Console.WriteLine("PASS wide Bilibili artwork preserves both edges and native preview aspect ratio");
     }
 
     private static Submission RequestBitmap(IntPtr hwnd, List<Submission> submissions, bool livePreview, int width, int height)
@@ -146,9 +171,10 @@ internal static class Program
     {
         Trace.Listeners.Add(new ConsoleTraceListener());
         var app = new Application();
+        CheckWideArtwork();
         var icons = LoadIcons(app);
         // 客户区需容纳服务提交的 400px live preview；小窗口会被 DWM 以 E_INVALIDARG 拒绝。
-        var window = new Window { Title = "PureTune taskbar checks", Width = 600, Height = 600 };
+        var window = new Window { Title = "DDMusic taskbar checks", Width = 600, Height = 600 };
         int previous = 0, playPause = 0, next = 0;
         using var preview = new TaskbarPreviewService(window, () => previous++, () => playPause++, () => next++);
         var submissions = new List<Submission>();

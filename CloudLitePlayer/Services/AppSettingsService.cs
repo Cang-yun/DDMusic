@@ -10,8 +10,6 @@ public class AppSettings
     public const string CurrentAppVersion = "1.1.0";
 
     public string LastSeenVersion { get; set; } = string.Empty;
-    // RosePaper (默认绯红浅白), Porcelain, WarmSand, Carbon, PureBlack, Dynamic
-    public string ThemePreset { get; set; } = "RosePaper";
     // "CinematicCover"（流光氛围）或 "DominantBlur"（主色纯晕）
     public string LyricsBackgroundStyle { get; set; } = "CinematicCover";
     // 全局液态毛玻璃画质档位："Off"（关 - 极速） / "Standard"（标准 - 默认） / "High"（强 - 实时液态折射）
@@ -19,7 +17,7 @@ public class AppSettings
     public bool GlassQualityUserCustomized { get; set; } = false;
     public bool EnableAmbientMotion { get; set; } = true;
     public bool IsSidebarCollapsed { get; set; } = false;
-    public bool EnableCoverRhythm { get; set; } = true;
+    public bool EnableCoverRhythm { get; set; } = false;
     public bool EnableLyricsVisualizer { get; set; } = true;
     public bool EnableLyricBlur { get; set; } = true;
     public bool AutoHideImmersiveControls { get; set; } = true;
@@ -28,7 +26,10 @@ public class AppSettings
     public bool UltraLowMemoryMode { get; set; } = false;
     // 0 = 垂直同步（自动匹配显示器原生刷新率），或固定档位 30 / 60 / 120
     public int TargetFps { get; set; } = 0;
+    public int CoverCacheLimitMB { get; set; } = 500;
     public int PauseFadeMs { get; set; } = 650;
+    public bool SkipFailedTracks { get; set; } = true;
+    public bool RepairFailedTracks { get; set; } = true;
     public bool EnableGlobalHotkeys { get; set; } = false;
     public string HotkeyPlayPause { get; set; } = "Ctrl+Shift+Space";
     public string HotkeyNext { get; set; } = "Ctrl+Shift+Right";
@@ -40,8 +41,9 @@ public class AppSettings
     public SavedTrackSnapshot? LastTrack { get; set; }
     public double LastPositionSeconds { get; set; } = 0;
     public int LastPlayMode { get; set; } = 0;
-    public AudioQuality Quality { get; set; } = AudioQuality.ExHigh;
-    public AudioQuality QQQuality { get; set; } = AudioQuality.ExHigh;
+    public Dictionary<string, string> SourceQualities { get; set; } = new(StringComparer.Ordinal);
+    public string BrowseProvider { get; set; } = MediaIdentity.Bilibili;
+    public string? ActiveLxResolverId { get; set; }
     public bool ShowLyricsTranslation { get; set; } = true;
 
     // 桌面顶层歌词设置（特调版默认最小化自动开启；标准版默认关闭）
@@ -65,15 +67,20 @@ public class AppSettings
 public class SavedTrackSnapshot
 {
     public long Id { get; set; }
-    public MusicSource Source { get; set; } = MusicSource.Netease;
+    public MusicSource Source { get; set; } = MusicSource.Unknown;
     public string ExternalId { get; set; } = string.Empty;
-    public string MediaMid { get; set; } = string.Empty;
+    public string ProviderId { get; set; } = "";
+    public string ItemId { get; set; } = "";
+    public JsonElement? ProviderData { get; set; }
+    public string? ResolverId { get; set; }
+    public long BilibiliCid { get; set; }
+    public int BilibiliPage { get; set; } = 1;
+    public string OriginalTitle { get; set; } = "";
+    public string Uploader { get; set; } = "";
     public string Name { get; set; } = string.Empty;
     public string Artists { get; set; } = string.Empty;
     public long PrimaryArtistId { get; set; }
     public string PrimaryArtistName { get; set; } = string.Empty;
-    public string ExternalArtistId { get; set; } = string.Empty;
-    public string ExternalAlbumId { get; set; } = string.Empty;
     public long AlbumId { get; set; }
     public string Album { get; set; } = string.Empty;
     public string CoverUrl { get; set; } = string.Empty;
@@ -85,13 +92,18 @@ public class SavedTrackSnapshot
         Id = t.Id,
         Source = t.Source,
         ExternalId = t.ExternalId,
-        MediaMid = t.MediaMid,
+        ProviderId = t.ProviderId,
+        ItemId = t.ItemId,
+        ProviderData = t.ProviderData,
+        ResolverId = t.ResolverId,
+        BilibiliCid = t.BilibiliCid,
+        BilibiliPage = t.BilibiliPage,
+        OriginalTitle = t.OriginalTitle,
+        Uploader = t.Uploader,
         Name = t.Name,
         Artists = t.Artists,
         PrimaryArtistId = t.PrimaryArtistId,
         PrimaryArtistName = t.PrimaryArtistName,
-        ExternalArtistId = t.ExternalArtistId,
-        ExternalAlbumId = t.ExternalAlbumId,
         AlbumId = t.AlbumId,
         Album = t.Album,
         CoverUrl = t.CoverUrl,
@@ -104,13 +116,18 @@ public class SavedTrackSnapshot
         Id = Id,
         Source = Source,
         ExternalId = ExternalId,
-        MediaMid = MediaMid,
+        ProviderId = ProviderId,
+        ItemId = ItemId,
+        ProviderData = ProviderData,
+        ResolverId = ResolverId,
+        BilibiliCid = BilibiliCid,
+        BilibiliPage = BilibiliPage,
+        OriginalTitle = OriginalTitle,
+        Uploader = Uploader,
         Name = Name,
         Artists = Artists,
         PrimaryArtistId = PrimaryArtistId,
         PrimaryArtistName = PrimaryArtistName,
-        ExternalArtistId = ExternalArtistId,
-        ExternalAlbumId = ExternalAlbumId,
         AlbumId = AlbumId,
         Album = Album,
         CoverUrl = CoverUrl,
@@ -128,9 +145,7 @@ public class SavedQueueSnapshot
 public static class AppSettingsService
 {
     private static readonly string SettingsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "CloudLitePlayer",
-        "settings.json");
+        MediaIdentity.DataDirectory, "settings.json");
 
     public static AppSettings Load()
     {
@@ -188,9 +203,7 @@ public static class AppSettingsService
     }
 
     private static readonly string LastQueuePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "CloudLitePlayer",
-        "last_queue.json");
+        MediaIdentity.DataDirectory, "last_queue.json");
 
     public static void SaveLastQueue(string sourceName, IReadOnlyList<TrackItem> queue, long activeTrackId)
     {

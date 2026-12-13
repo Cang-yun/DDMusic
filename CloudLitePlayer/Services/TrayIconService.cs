@@ -42,7 +42,7 @@ public sealed class TrayIconService : IDisposable
     private bool _iconOwned;
     private bool _added;
     private bool _disposed;
-    private string _tooltip = "PureTune";
+    private string _tooltip = AppInfo.Name;
 
     public event Action? RestoreRequested;
     public event Action? PlayPauseRequested;
@@ -137,11 +137,11 @@ public sealed class TrayIconService : IDisposable
             bool playing = false;
             try { playing = _isPlayingProvider(); } catch { }
 
-            AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_RESTORE, "显示 PureTune");
+            AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_RESTORE, $"显示 {AppInfo.Name}");
             AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_PLAY_PAUSE, playing ? "暂停播放" : "继续播放");
             AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_NEXT, "下一首");
             AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
-            AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_EXIT, "退出 PureTune");
+            AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_EXIT, $"退出 {AppInfo.Name}");
 
             GetCursorPos(out var pt);
             SetForegroundWindow(_hwnd);
@@ -183,7 +183,7 @@ public sealed class TrayIconService : IDisposable
 
     private static string TruncateTooltip(string text)
     {
-        if (string.IsNullOrWhiteSpace(text)) return "PureTune";
+        if (string.IsNullOrWhiteSpace(text)) return AppInfo.Name;
         return text.Length <= 120 ? text : text[..117] + "...";
     }
 

@@ -1,7 +1,9 @@
 <Window x:Class="CloudLitePlayer.DesktopLyricsWindow"
+        xmlns:helpers="clr-namespace:CloudLitePlayer.Helpers"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="PureTune 桌面歌词"
+        xmlns:app="clr-namespace:CloudLitePlayer"
+        Title="{x:Static app:AppInfo.DesktopLyricsTitle}"
         Width="460" Height="360"
         MinWidth="300" MaxWidth="1600"
         MinHeight="104" MaxHeight="960"
@@ -26,79 +28,16 @@
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVis"/>
 
-        <Style x:Key="DeskIconBtnStyle" TargetType="Button">
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Foreground" Value="#EBFFFFFF"/>
+        <Style x:Key="DeskIconBtnStyle" TargetType="Button" BasedOn="{StaticResource GhostIconButtonStyle}">
             <Setter Property="Width" Value="26"/>
             <Setter Property="Height" Value="26"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="7">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#30FFFFFF"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#48FFFFFF"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
         </Style>
 
-        <Style x:Key="DeskOpacitySliderStyle" TargetType="Slider">
-            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Slider">
-                        <Grid VerticalAlignment="Center" Height="18">
-                            <Border Height="4" CornerRadius="2" Background="#36FFFFFF" VerticalAlignment="Center"/>
-                            <Track x:Name="PART_Track">
-                                <Track.DecreaseRepeatButton>
-                                    <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Focusable="False">
-                                        <RepeatButton.Template>
-                                            <ControlTemplate TargetType="RepeatButton">
-                                                <Border Height="4" CornerRadius="2" Background="#FFFFFFFF" VerticalAlignment="Center"/>
-                                            </ControlTemplate>
-                                        </RepeatButton.Template>
-                                    </RepeatButton>
-                                </Track.DecreaseRepeatButton>
-                                <Track.IncreaseRepeatButton>
-                                    <RepeatButton Command="{x:Static Slider.IncreaseLarge}" Focusable="False">
-                                        <RepeatButton.Template>
-                                            <ControlTemplate TargetType="RepeatButton">
-                                                <Border Height="4" Background="Transparent"/>
-                                            </ControlTemplate>
-                                        </RepeatButton.Template>
-                                    </RepeatButton>
-                                </Track.IncreaseRepeatButton>
-                                <Track.Thumb>
-                                    <Thumb Width="12" Height="12">
-                                        <Thumb.Template>
-                                            <ControlTemplate TargetType="Thumb">
-                                                <Ellipse Fill="#FFFFFFFF" Stroke="#40000000" StrokeThickness="0.8"/>
-                                            </ControlTemplate>
-                                        </Thumb.Template>
-                                    </Thumb>
-                                </Track.Thumb>
-                            </Track>
-                        </Grid>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
     </Window.Resources>
 
     <Grid Margin="6">
         <!-- 鼠标悬停时平滑浮现的暗色玻璃背板；移开后完全隐去只留纯净悬浮歌词 -->
-        <Border x:Name="HoverFrameBorder" CornerRadius="18"
+        <Border x:Name="HoverFrameBorder" CornerRadius="{x:Static helpers:UiMetrics.WindowCorners}"
                 Background="#C814151A" BorderBrush="#34FFFFFF" BorderThickness="1"
                 Opacity="0">
             <Border.Effect>
@@ -118,13 +57,13 @@
                     <!-- 播控 -->
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,4,0">
                         <Button Style="{StaticResource DeskIconBtnStyle}" ToolTip="上一首" Click="PrevBtn_Click">
-                            <Path Data="M6,6 H8 V18 H6 Z M10,12 L18,6 V18 Z" Fill="#F2FFFFFF" Width="11" Height="11" Stretch="Uniform"/>
+                            <Path Data="M6,6 H8 V18 H6 Z M10,12 L18,6 V18 Z" Fill="{DynamicResource ThemeIconFill}" Width="13" Height="13" Stretch="Uniform"/>
                         </Button>
                         <Button x:Name="DeskPlayPauseBtn" Style="{StaticResource DeskIconBtnStyle}" Margin="1,0" ToolTip="播放 / 暂停" Click="PlayPauseBtn_Click">
-                            <Path x:Name="DeskPlayPauseIcon" Data="M6,5 H10 V19 H6 Z M14,5 H18 V19 H14 Z" Fill="#FFFFFFFF" Width="11" Height="11" Stretch="Uniform"/>
+                            <Path x:Name="DeskPlayPauseIcon" Data="M6,5 H10 V19 H6 Z M14,5 H18 V19 H14 Z" Fill="{DynamicResource ThemeTextPrimary}" Width="13" Height="13" Stretch="Uniform"/>
                         </Button>
                         <Button Style="{StaticResource DeskIconBtnStyle}" ToolTip="下一首" Click="NextBtn_Click">
-                            <Path Data="M16,6 H18 V18 H16 Z M6,6 L14,12 L6,18 Z" Fill="#F2FFFFFF" Width="11" Height="11" Stretch="Uniform"/>
+                            <Path Data="M16,6 H18 V18 H16 Z M6,6 L14,12 L6,18 Z" Fill="{DynamicResource ThemeIconFill}" Width="13" Height="13" Stretch="Uniform"/>
                         </Button>
                     </StackPanel>
 
@@ -138,27 +77,18 @@
                             <ControlTemplate TargetType="Button">
                                 <Border Background="{TemplateBinding Background}"
                                         BorderBrush="{TemplateBinding BorderBrush}"
-                                        BorderThickness="1" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                                        BorderThickness="1" CornerRadius="{x:Static helpers:UiMetrics.ControlCorners}" Padding="{TemplateBinding Padding}">
                                     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                 </Border>
                             </ControlTemplate>
                         </Button.Template>
-                        <TextBlock x:Name="ModeToggleBtnText" Text="歌词页" FontSize="11.5" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
+                        <TextBlock x:Name="ModeToggleBtnText" Text="歌词页" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
                     </Button>
 
                     <!-- 翻译开关按钮（译） -->
-                    <Button x:Name="DeskTranslateBtn" Width="26" Height="24" Margin="2,0,4,0" Cursor="Hand"
+                    <Button x:Name="DeskTranslateBtn" Width="26" Height="24" Margin="2,0,4,0" Style="{StaticResource GhostIconButtonStyle}"
                             ToolTip="歌词翻译开关" Click="TranslateBtn_Click">
-                        <Button.Template>
-                            <ControlTemplate TargetType="Button">
-                                <Border Background="{TemplateBinding Background}"
-                                        BorderBrush="{TemplateBinding BorderBrush}"
-                                        BorderThickness="1" CornerRadius="7">
-                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                </Border>
-                            </ControlTemplate>
-                        </Button.Template>
-                        <TextBlock x:Name="DeskTranslateBtnText" Text="译" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
+                        <TextBlock x:Name="DeskTranslateBtnText" Text="译" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}"/>
                     </Button>
 
                     <Border Width="1" Height="14" Background="#2EFFFFFF" Margin="4,0" VerticalAlignment="Center"/>
@@ -166,12 +96,12 @@
                     <!-- 字号调节 -->
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0">
                         <Button Style="{StaticResource DeskIconBtnStyle}" ToolTip="缩小歌词（也可 Ctrl+滚轮）" Click="FontSmallerBtn_Click">
-                            <TextBlock Text="A-" FontSize="11" FontWeight="SemiBold" Foreground="#F0FFFFFF"/>
+                            <TextBlock Text="A-" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource ThemeIconFill}"/>
                         </Button>
                         <TextBlock x:Name="FontSizeLabel" Text="22" FontSize="11" Foreground="#B8FFFFFF"
                                    VerticalAlignment="Center" Margin="1,0" MinWidth="18" TextAlignment="Center"/>
                         <Button Style="{StaticResource DeskIconBtnStyle}" ToolTip="放大歌词（也可 Ctrl+滚轮）" Click="FontLargerBtn_Click">
-                            <TextBlock Text="A+" FontSize="11" FontWeight="SemiBold" Foreground="#F0FFFFFF"/>
+                            <TextBlock Text="A+" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource ThemeIconFill}"/>
                         </Button>
                     </StackPanel>
 
@@ -182,7 +112,7 @@
                         <TextBlock Text="透" FontSize="11" Foreground="#B8FFFFFF" VerticalAlignment="Center" Margin="0,0,5,0" ToolTip="调整桌面歌词透明度"/>
                         <Slider x:Name="OpacitySlider" Width="68" Minimum="0.20" Maximum="1.0" Value="0.92"
                                 SmallChange="0.05" LargeChange="0.1"
-                                Style="{StaticResource DeskOpacitySliderStyle}"
+                                Style="{StaticResource CompactSliderStyle}" IsMoveToPointEnabled="False"
                                 VerticalAlignment="Center"
                                 ValueChanged="OpacitySlider_ValueChanged"
                                 PreviewMouseLeftButtonDown="OpacitySlider_PreviewMouseDown"
@@ -196,27 +126,17 @@
                     <!-- 恢复主窗口 / 鼠标穿透锁定 / 隐藏桌面歌词 -->
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="2,0,0,0">
                         <Button x:Name="ClickThroughBtn" Height="24" Padding="7,0" Margin="0,0,3,0" Cursor="Hand"
-                                Background="#26FFFFFF" BorderBrush="#46FFFFFF"
-                                ToolTip="开启鼠标穿透（纯悬浮显示，鼠标可直接点击后方应用；需调整时从主界面关闭穿透）"
+                                Style="{StaticResource GhostIconButtonStyle}"
+                                ToolTip="开启鼠标穿透，可在偏好设置中关闭"
                                 Click="ClickThroughBtn_Click">
-                            <Button.Template>
-                                <ControlTemplate TargetType="Button">
-                                    <Border Background="{TemplateBinding Background}"
-                                            BorderBrush="{TemplateBinding BorderBrush}"
-                                            BorderThickness="1" CornerRadius="7" Padding="{TemplateBinding Padding}">
-                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                    </Border>
-                                </ControlTemplate>
-                            </Button.Template>
-                            <TextBlock Text="穿透" FontSize="11.5" FontWeight="SemiBold" Foreground="#F2FFFFFF"/>
+                            <TextBlock Text="穿透" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource ThemeIconFill}"/>
                         </Button>
                         <Button Style="{StaticResource DeskIconBtnStyle}" ToolTip="返回主界面" Click="RestoreBtn_Click">
                             <Path Data="M14,3 H21 V10 H19 V6.41 L9.71,15.71 L8.29,14.29 L17.59,5 H14 V3 Z M5,5 H11 V7 H7 V17 H17 V13 H19 V19 H5 V5 Z"
-                                  Fill="#E6FFFFFF" Width="11" Height="11" Stretch="Uniform"/>
+                                  Fill="{DynamicResource ThemeIconFill}" Width="13" Height="13" Stretch="Uniform"/>
                         </Button>
-                        <Button Style="{StaticResource DeskIconBtnStyle}" Margin="1,0,0,0" ToolTip="关闭桌面歌词" Click="CloseBtn_Click">
-                            <TextBlock Text="✕" FontSize="11.5" Foreground="#D8FFFFFF"/>
-                        </Button>
+                        <Button Style="{StaticResource CloseIconButtonStyle}" Width="26" Height="26" Margin="1,0,0,0"
+                                ToolTip="关闭桌面歌词" AutomationProperties.Name="关闭桌面歌词" Click="CloseBtn_Click"/>
                     </StackPanel>
                 </WrapPanel>
             </Border>
@@ -248,7 +168,7 @@
                                                        FontFamily="Segoe UI Variable Display, Microsoft YaHei UI, Segoe UI"
                                                        FontSize="{Binding MainFontSize}"
                                                        FontWeight="Bold"
-                                                       Foreground="#FFFFFFFF"
+                                                       Foreground="{DynamicResource ThemeTextPrimary}"
                                                        TextWrapping="Wrap"
                                                        LineHeight="{Binding MainLineHeight}">
                                                 <TextBlock.Effect>
@@ -277,9 +197,9 @@
 
                     <StackPanel x:Name="ImmersiveFallbackPanel" VerticalAlignment="Center" HorizontalAlignment="Center"
                                 Visibility="Collapsed" IsHitTestVisible="False">
-                        <TextBlock x:Name="ImmersiveFallbackTitle" Text="PureTune"
+                        <TextBlock x:Name="ImmersiveFallbackTitle" Text="{x:Static app:AppInfo.Name}"
                                    FontFamily="Segoe UI Variable Display, Microsoft YaHei UI, Segoe UI"
-                                   FontSize="22" FontWeight="Bold" Foreground="#FFFFFFFF"
+                                   FontSize="22" FontWeight="Bold" Foreground="{DynamicResource ThemeTextPrimary}"
                                    TextAlignment="Center" TextWrapping="Wrap">
                             <TextBlock.Effect>
                                 <DropShadowEffect Color="#000000" BlurRadius="8" ShadowDepth="1.5" Direction="270" Opacity="0.90"/>
@@ -300,10 +220,10 @@
                 <Grid x:Name="ClassicLyricsContainer" Margin="20,0,20,12" VerticalAlignment="Center" Visibility="Collapsed">
                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Stretch" IsHitTestVisible="False">
                         <TextBlock x:Name="MainLyricText"
-                                   Text="PureTune"
+                                   Text="{x:Static app:AppInfo.Name}"
                                    FontFamily="Segoe UI Variable Display, Microsoft YaHei UI, Segoe UI"
                                    FontSize="26" FontWeight="Bold"
-                                   Foreground="#FFFFFFFF"
+                                   Foreground="{DynamicResource ThemeTextPrimary}"
                                    TextAlignment="Center"
                                    TextWrapping="Wrap"
                                    TextTrimming="CharacterEllipsis"

@@ -9,7 +9,7 @@ namespace CloudLitePlayer.Views;
 
 public partial class InstallerWindow : Window
 {
-    private const string RegistryKeyPath = @"Software\PureTune";
+    private const string RegistryKeyPath = @"Software\" + AppInfo.Id;
     private const string RegistryDirValue = "InstallDir";
 
     private readonly string _selfExe;
@@ -37,7 +37,7 @@ public partial class InstallerWindow : Window
         }
         catch { }
 
-        // 2. Prefer non-C fixed drive (D:\PureTune, E:\PureTune, ...)
+        // 2. Prefer non-C fixed drive (D:\DDMusic, E:\DDMusic, ...)
         try
         {
             var nonCDrive = DriveInfo.GetDrives()
@@ -47,32 +47,32 @@ public partial class InstallerWindow : Window
                 .FirstOrDefault();
 
             if (nonCDrive != null)
-                return Path.Combine(nonCDrive.RootDirectory.FullName, "PureTune");
+                return Path.Combine(nonCDrive.RootDirectory.FullName, AppInfo.Id);
         }
         catch { }
 
         // 3. Fallback only if machine has only a C: drive
         return Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PureTune");
+            AppInfo.Id);
     }
 
     private void ApplyInstallDir(string dir)
     {
         _installDir = dir.TrimEnd('\\');
-        _targetExe = Path.Combine(_installDir, "PureTune.exe");
+        _targetExe = Path.Combine(_installDir, AppInfo.ExecutableName);
         _isUpgrade = File.Exists(_targetExe);
 
         PathText.Text = _installDir;
         if (_isUpgrade)
         {
-            TitleText.Text = "更新 PureTune";
-            SubtitleText.Text = "已自动定位到上次安装目录，点击下方按钮将关闭旧程序并原地覆盖更新，登录状态与设置 100% 保留。";
+            TitleText.Text = $"更新{AppInfo.Name}";
+            SubtitleText.Text = "请先从系统托盘退出播放器。更新会保留原有的登录状态与设置。";
             ActionBtnText.Text = "一键覆盖更新";
         }
         else
         {
-            TitleText.Text = "安装 PureTune";
+            TitleText.Text = $"安装{AppInfo.Name}";
             SubtitleText.Text = "默认安装到非 C 盘目录，可自由更改位置 · 免环境依赖，自动创建桌面快捷方式。";
             ActionBtnText.Text = "立即安装";
         }
@@ -82,7 +82,7 @@ public partial class InstallerWindow : Window
     {
         var dlg = new OpenFolderDialog
         {
-            Title = "选择 PureTune 安装目录",
+            Title = $"选择{AppInfo.Name}安装目录",
             InitialDirectory = Directory.Exists(_installDir)
                 ? _installDir
                 : Path.GetDirectoryName(_installDir) ?? "D:\\"
@@ -91,11 +91,11 @@ public partial class InstallerWindow : Window
         if (dlg.ShowDialog(this) == true && !string.IsNullOrWhiteSpace(dlg.FolderName))
         {
             var chosen = dlg.FolderName;
-            // Automatically append \PureTune if user picks a root or generic folder
-            if (!chosen.EndsWith("PureTune", StringComparison.OrdinalIgnoreCase) &&
-                !File.Exists(Path.Combine(chosen, "PureTune.exe")))
+            // Automatically append \DDMusic if user picks a root or generic folder
+            if (!chosen.EndsWith(AppInfo.Id, StringComparison.OrdinalIgnoreCase) &&
+                !File.Exists(Path.Combine(chosen, AppInfo.ExecutableName)))
             {
-                chosen = Path.Combine(chosen, "PureTune");
+                chosen = Path.Combine(chosen, AppInfo.Id);
             }
             ApplyInstallDir(chosen);
         }
@@ -107,29 +107,11 @@ public partial class InstallerWindow : Window
         BrowseBtn.IsEnabled = false;
         try
         {
-            int selfPid = Environment.ProcessId;
-
-            // 1. Close any running installed PureTune or legacy instances
-            SetProgress(0.20, "正在关闭运行中的旧版本...");
-            await Task.Run(() =>
+            if (Mutex.TryOpenExisting(App.SingleInstanceMutexName, out var running))
             {
-                foreach (var procName in new[] { "PureTune", "CloudLitePlayer" })
-                {
-                    foreach (var proc in Process.GetProcessesByName(procName))
-                    {
-                        if (proc.Id == selfPid) continue;
-                        try
-                        {
-                            proc.Kill(entireProcessTree: true);
-                            proc.WaitForExit(3000);
-                        }
-                        catch { }
-                    }
-                }
-            });
-            await Task.Delay(350);
-
-            // 2. Copy self cleanly to selected install location (atomic replace)
+                running.Dispose();
+                throw new InvalidOperationException($"请先从系统托盘退出{AppInfo.Name}，然后重试。");
+            }
             SetProgress(0.55, _isUpgrade ? "正在原地覆盖更新程序..." : "正在安装程序文件...");
             Directory.CreateDirectory(_installDir);
 
@@ -154,24 +136,17 @@ public partial class InstallerWindow : Window
             }
             catch { }
 
-            // 3. Create / overwrite Desktop & Start Menu shortcuts (and clean up any legacy shortcut)
             SetProgress(0.85, "正在更新桌面与开始菜单快捷方式...");
             await Task.Run(() =>
             {
-                var desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-                var startMenuDir = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-
-                var desktopLnk = Path.Combine(desktopDir, "PureTune.lnk");
-                var startMenuLnk = Path.Combine(startMenuDir, "PureTune.lnk");
-
-                CreateShortcut(desktopLnk, _targetExe, _installDir, "PureTune 轻量原生桌面音乐播放器");
-                CreateShortcut(startMenuLnk, _targetExe, _installDir, "PureTune 轻量原生桌面音乐播放器");
-
-                try { File.Delete(Path.Combine(desktopDir, "CloudLite Music.lnk")); } catch { }
-                try { File.Delete(Path.Combine(startMenuDir, "CloudLite Music.lnk")); } catch { }
+                foreach (var folder in new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.Programs })
+                {
+                    var link = Path.Combine(Environment.GetFolderPath(folder), AppInfo.Name + ".lnk");
+                    CreateShortcut(link, _targetExe, _installDir, AppInfo.Name);
+                }
             });
 
-            SetProgress(1.0, _isUpgrade ? "更新完成！正在启动最新版本..." : "安装完成！正在启动 PureTune...");
+            SetProgress(1.0, _isUpgrade ? "更新完成！正在启动最新版本..." : $"安装完成！正在启动{AppInfo.Name}...");
             await Task.Delay(450);
 
             Process.Start(new ProcessStartInfo

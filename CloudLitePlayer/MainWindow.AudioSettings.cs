@@ -1,6 +1,6 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
-using System.IO;
 using CloudLitePlayer.Models;
 using CloudLitePlayer.Services;
 
@@ -9,151 +9,407 @@ namespace CloudLitePlayer;
 public partial class MainWindow
 {
     private CancellationTokenSource? _qualityChangeCts;
+    private CancellationTokenSource? _streamSeekCts;
     private CancellationTokenSource? _startingTrackCts;
     private int _qualityRevision;
+    private string? _workingAudioFile;
+    private Func<CancellationToken, int>? OpenManagedStream(PlaybackResolution resolution, bool seekable = false) =>
+        resolution.Stream is not { } stream ? null :
+        stream.BilibiliCdn || seekable
+            ? ct => _audioTransport.OpenSeekableDecoder(stream, ct)
+            : ct => _audioTransport.OpenStreamingDecoder(stream, ct);
 
-    private void SettingsQuality_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button button || button.Tag is not string tag ||
-            !Enum.TryParse<MusicSource>(tag, out var source)) return;
-        _qualityPopupSource = source;
-        QualityPopup.PlacementTarget = button;
-        QualityPopup.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
-        UpdateQualityPopupForSource(source);
-        QualityPopup.IsOpen = true;
-    }
+    private string GetPreferredQuality(string provider) =>
+        _settings.SourceQualities.TryGetValue(provider, out var quality) ? quality : MediaIdentity.DefaultQuality;
 
-    private void RefreshQualitySettings()
+    private static string QualityName(IMusicProvider? provider, string? id) => id switch
     {
-        SettingsNeteaseQualityBtn.Content = GetPreferredQuality(MusicSource.Netease).ToDisplayName() + " ›";
-        SettingsQQQualityBtn.Content = GetPreferredQuality(MusicSource.QQ).ToDisplayName(MusicSource.QQ) + " ›";
-        var track = _player.CurrentTrack;
-        if (track == null)
+        null => "未播放",
+        MediaIdentity.DefaultQuality => "最高可用",
+        _ => provider?.QualityLabel(id) ?? id
+    };
+
+    private void UpdateQualityBadgeTexts()
+    {
+        var track = _player.CurrentTrack ?? _pendingResumeTrack;
+        var id = track?.ProviderId ?? _settings.BrowseProvider;
+        var provider = track == null ? FindSource(id) : PlaybackProvider(track);
+        if (SettingsQualityButton == null) return;
+        string desired = QualityName(provider, GetPreferredQuality(id));
+        bool known = track != null && _actualQualityTrackId == track.Id && _actualQualitySource == track.Source;
+        var format = track != null ? _player.DescribeAudio(track) : null;
+        BigQualityBadge.IsHitTestVisible = track?.Source != MusicSource.Local;
+        BigQualityBadge.Focusable = track?.Source != MusicSource.Local;
+        if (track?.Source == MusicSource.Local)
         {
-            SettingsQualityStatusText.Text = "两个音源分别保存偏好，重新打开后继续使用。";
+            string type = Path.GetExtension(track.ExternalId).TrimStart('.').ToUpperInvariant();
+            BigQualityBadge.Content = format?.Badge ?? type;
+            BigQualityBadge.ToolTip = SettingsQualityButton.ToolTip = $"本地文件 · {format?.Details ?? type}";
+            LyricsActionsBtn.Visibility = BigAddToPlaylistBtn.Visibility = Visibility.Visible;
             return;
         }
-        string source = track.Source == MusicSource.QQ ? "QQ 音乐" : "网易云音乐";
-        string actual = _actualQualityTrackId == track.Id && _actualQualitySource == track.Source && _actualTrackQuality is { } quality
-            ? quality.ToDisplayName(track.Source) : "待音源确认";
-        SettingsQualityStatusText.Text = $"{source} · 目标：{GetPreferredQuality(track.Source).ToDisplayName(track.Source)} · 实际：{actual}";
+        string? reported = known && _actualTrackQuality != null ? QualityName(provider, _actualTrackQuality) : null;
+        string? badge = reported ?? format?.Badge;
+        string actual = reported != null && format != null ? $"{reported} · {format.Value.Details}" :
+            reported ?? format?.Details ?? "未播放";
+        bool switching = track != null && ReferenceEquals(_player.CurrentTrack, track) &&
+            _qualityChangeCts is { IsCancellationRequested: false };
+        if (switching) actual = "正在切换";
+        BigQualityBadge.Content = switching ? "正在切换" : badge ?? desired;
+        LyricsActionsBtn.Visibility = BigAddToPlaylistBtn.Visibility = track == null ? Visibility.Collapsed : Visibility.Visible;
+        BigQualityBadge.ToolTip = $"目标 {desired} / 实际 {actual}";
+        SettingsQualityButton.ToolTip = $"{provider?.Name ?? id} · 目标 {desired} · 实际 {actual}";
     }
 
-    private void QualityOption_Click(object sender, RoutedEventArgs e)
+    private async void QualityBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement { Tag: string tag } ||
-            !Enum.TryParse<AudioQuality>(tag, out var quality) || !Enum.IsDefined(quality)) return;
-        var source = _qualityPopupSource;
-        if (source == MusicSource.QQ && quality == AudioQuality.Higher) quality = AudioQuality.ExHigh;
-        bool changed = GetPreferredQuality(source) != quality;
-        QualityPopup.IsOpen = false;
-        if (source == MusicSource.QQ) _settings.QQQuality = quality;
-        else _settings.Quality = quality;
-        if (_activeSource == source) _player.Quality = quality;
-        AppSettingsService.Save(_settings);
-        UpdateQualityBadgeTexts();
-        UpdateQualityPopupForSource(source);
-        if (!changed) return;
+        if (sender is not FrameworkElement anchor ||
+            (_player.CurrentTrack ?? _pendingResumeTrack) is not { } track ||
+            PlaybackProvider(track) is not { } source) return;
 
-        bool affectsCurrentTrack = _player.CurrentTrack?.Source == source;
-        if (affectsCurrentTrack)
+        var key = CapturePlaybackKey(track);
+        bool IsCurrent() => ReferenceEquals(_player.CurrentTrack ?? _pendingResumeTrack, track) && IsPlaybackCurrent(key);
+        var menu = NewMenu(anchor);
+        MenuHeading(menu, $"{source.Name} · 当前曲目音质");
+        var loading = MenuHeading(menu, "读取可用音质…");
+
+        using var request = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        IReadOnlyList<QualityOption>? available = null;
+        string? status = null;
+        bool waiting = false;
+        try
+        {
+            var query = source.GetTrackQualitiesAsync(track, request.Token);
+            waiting = !query.IsCompleted;
+            if (waiting) ShowMenu(menu);
+            available = await query;
+        }
+        catch (Exception) { status = "暂时无法读取音质"; }
+
+        if ((waiting && !ActionPopup.IsOpen) || !menu.Children.Contains(loading)) return;
+        if (!IsCurrent())
+        {
+            ActionPopup.IsOpen = false;
+            return;
+        }
+        menu.Children.Remove(loading);
+        AddQualityChoices(menu, source, available ?? [], IsCurrent);
+        if (available is not { Count: > 0 })
+            MenuHeading(menu, status ?? (available == null ? "音源未提供曲目音质列表" : "此曲目无可切换档位"));
+        ShowMenu(menu);
+    }
+
+    private async void SettingsQuality_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = NewMenu((FrameworkElement)sender);
+        MenuHeading(menu, "默认播放音质");
+        var loading = MenuHeading(menu, "读取音源档位…");
+        var sources = new IMusicProvider[] { _bilibili }.Concat(_scripts.Providers().Where(p => p.CanSearch || p.Qualities.Count > 0));
+        using var request = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var query = Task.WhenAll(sources.Select(async source =>
+        {
+            IReadOnlyList<QualityOption> options;
+            try { options = await source.GetDefaultQualitiesAsync(request.Token); }
+            catch (Exception) { options = []; }
+            return (source, options);
+        }));
+        bool waiting = !query.IsCompleted;
+        if (waiting) ShowMenu(menu);
+        var choices = await query;
+        if ((waiting && !ActionPopup.IsOpen) || !menu.Children.Contains(loading)) return;
+        menu.Children.Remove(loading);
+        foreach (var (source, options) in choices)
+        {
+            MenuDivider(menu);
+            MenuHeading(menu, source.Name);
+            AddQualityChoices(menu, source, options);
+        }
+        ShowMenu(menu);
+    }
+
+    private void AddQualityChoices(Panel menu, IMusicProvider source, IReadOnlyList<QualityOption> options,
+        Func<bool>? isCurrent = null)
+    {
+        foreach (var quality in new[] { new QualityOption(MediaIdentity.DefaultQuality, "最高可用") }.Concat(options))
+        {
+            MenuAction(menu, quality.Name, () => isCurrent?.Invoke() == false ? Task.CompletedTask : ChangeQualityAsync(source, quality.Id),
+                isSelected: GetPreferredQuality(source.Id) == quality.Id);
+        }
+    }
+
+    private async Task ChangeQualityAsync(IMusicProvider source, string quality)
+    {
+        bool affectsCurrent = _player.CurrentTrack?.ProviderId == source.Id;
+        if (GetPreferredQuality(source.Id) == quality)
+        {
+            if (!affectsCurrent || _actualTrackQuality == quality || _qualityChangeCts != null) return;
+        }
+        else
+        {
+            _settings.SourceQualities[source.Id] = quality;
+            AppSettingsService.Save(_settings);
+        }
+        if (affectsCurrent)
         {
             ++_qualityRevision;
             _qualityChangeCts?.Cancel();
+            _streamSeekCts?.Cancel();
+            _reconnectCts?.Cancel();
         }
-        _playbackRevisions.Advance(source);
-        InvalidatePlaybackArtifacts(source);
-        // 首次起播仍由 PlayTrackAsync 独占提交；它会发现新偏好并重新取链。
-        if (_startingTrackCts != null && ReferenceEquals(_startingTrackCts, _playTrackCts)) return;
-        if (_player.PeekNextTrack()?.Source == source)
-            _ = _player.NetworkStreamingUnsupported ? PrefetchNextTrackAudioAsync() : PrefetchNextTrackUrlAsync();
-        if (_player.CurrentTrack is TrackItem track && track.Source == source)
-            _ = ApplyQualityToCurrentTrackAsync(quality, source);
-        else
-            ShowToast($"已保存{(source == MusicSource.QQ ? "QQ 音乐" : "网易云音乐")}目标音质：{quality.ToDisplayName(source)}");
-    }
+        InvalidatePlaybackArtifacts(source.Id);
+        if (!affectsCurrent || _startingTrackCts != null || _player.CurrentTrack is not { } track)
+        {
+            UpdateQualityBadgeTexts();
+            return;
+        }
 
-    private async Task ApplyQualityToCurrentTrackAsync(AudioQuality quality, MusicSource source)
-    {
-        if (_player.CurrentTrack is not TrackItem track || track.Source != source) return;
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_playTrackCts?.Token ?? CancellationToken.None);
-        _qualityChangeCts = cts;
-        var ct = cts.Token;
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(_playTrackCts?.Token ?? CancellationToken.None);
+        _qualityChangeCts = request;
+        _player.BeginQualitySwitch(track);
+        UpdateQualityBadgeTexts();
+        var ct = request.Token;
         int revision = _qualityRevision;
-        bool IsCurrentRequest() => !ct.IsCancellationRequested && revision == _qualityRevision &&
-            ReferenceEquals(_player.CurrentTrack, track) && GetPreferredQuality(source) == quality;
-        string target = quality.ToDisplayName(source);
+        bool switched = false;
+        bool IsCurrent() => !ct.IsCancellationRequested && revision == _qualityRevision &&
+            ReferenceEquals(_player.CurrentTrack, track);
         try
         {
-            bool local = _player.NetworkStreamingUnsupported;
-            bool openFailed = false;
-            var resolved = await PlaybackPreparation.PrepareAsync(() =>
-                {
-                    if (!IsCurrentRequest()) throw new OperationCanceledException(ct);
-                    return CapturePlaybackKey(track);
-                },
-                (key, token) =>
-                {
-                    openFailed = false;
-                    return ResolvePlayUrlAsync(track, key, token);
-                },
+            var result = await PlaybackPreparation.PrepareAsync(() => CapturePlaybackKey(track),
+                (key, token) => ResolvePlayUrlAsync(track, key, token),
                 async (value, token) =>
                 {
-                    if (local) value = await PrepareBufferedPlaybackAsync(track, value, token);
-                    token.ThrowIfCancellationRequested();
-                    if (!IsCurrentRequest()) throw new OperationCanceledException(token);
-                    if (!IsPlaybackCurrent(value.Key)) return value;
-                    if (string.IsNullOrEmpty(value.Url) || (local && !File.Exists(value.Url)))
-                        return value with { Url = null, Error = $"音质缓冲失败，已保存目标「{target}」，继续当前播放" };
-                    // 每次提交读取进度；同一请求的原生重试保留最新播放/暂停意图。
-                    bool started = await _player.SwitchQualityKeepingPositionAsync(track, value.Url,
-                        _player.Position, _player.PlayWhenReady, local,
-                        isValid: () => IsPlaybackCurrent(value.Key), cancellationToken: token);
-                    token.ThrowIfCancellationRequested();
-                    if (!started && IsPlaybackCurrent(value.Key) && !local)
+                    var prepared = value;
+                    if (!IsCurrent() || !IsPlaybackCurrent(prepared.Key) || string.IsNullOrEmpty(prepared.Url))
+                        return prepared with { Url = null };
+                    bool IsCurrentStream() => IsCurrent() && IsPlaybackCurrent(value.Key);
+                    bool local = _bufferedAudio.TryGetValue(value.Key, out var cached) && File.Exists(cached.Path);
+                    if (local) prepared = value with { Url = cached!.Path, ActualQuality = cached.ActualQuality };
+                    bool opened = await _player.SwitchQualityKeepingPositionAsync(track, prepared.Url!,
+                        _player.Position, _player.PlayWhenReady, local, IsCurrentStream, token,
+                        local ? null : OpenManagedStream(prepared, seekable: _player.Position > TimeSpan.Zero));
+                    if (!opened && !local && IsCurrent() && IsPlaybackCurrent(prepared.Key))
                     {
-                        value = await PrepareBufferedPlaybackAsync(track, value, token);
-                        token.ThrowIfCancellationRequested();
-                        if (!IsCurrentRequest()) throw new OperationCanceledException(token);
-                        if (!IsPlaybackCurrent(value.Key)) return value;
-                        if (string.IsNullOrEmpty(value.Url) || !File.Exists(value.Url))
-                            return value with { Url = null, Error = $"音质缓冲失败，已保存目标「{target}」，继续当前播放" };
-                        started = await _player.SwitchQualityKeepingPositionAsync(track, value.Url,
-                            _player.Position, _player.PlayWhenReady, isLocalFile: true,
-                            isValid: () => IsPlaybackCurrent(value.Key), cancellationToken: token);
-                        token.ThrowIfCancellationRequested();
-                        if (started) _bufferedAudio[value.Key] = new(value.Url, value.ActualQuality);
+                        prepared = await PrepareBufferedPlaybackAsync(track, value, token);
+                        if (IsCurrent() && IsPlaybackCurrent(prepared.Key) && prepared.Url is { } localFile)
+                            opened = await _player.SwitchQualityKeepingPositionAsync(track, localFile,
+                                _player.Position, _player.PlayWhenReady, true, IsCurrentStream, token);
+                        local = true;
                     }
-                    openFailed = !started;
-                    return started ? value : value with { Url = null };
+                    if (opened && IsCurrentStream())
+                    {
+                        var previousFile = _workingAudioFile;
+                        _workingAudioFile = local ? prepared.Url : null;
+                        if (local && prepared.Url != null)
+                            _bufferedAudio[prepared.Key] = new(prepared.Url, prepared.ActualQuality);
+                        if (previousFile != _workingAudioFile) TryDeleteAudio(previousFile);
+                        TrimBufferedAudio(prepared.Key);
+                    }
+                    else if (local && prepared.Url != cached?.Path) TryDeleteAudio(prepared.Url);
+                    return opened && IsCurrentStream() ? prepared : prepared with { Url = null };
                 }, IsPlaybackCurrent, ct);
-            if (!IsCurrentRequest()) return;
-            if (string.IsNullOrEmpty(resolved.Url))
+            if (!IsCurrent()) return;
+            if (result.Url == null)
             {
-                if (!openFailed)
-                    ShowToast(resolved.Error ?? $"《{track.Name}》暂无可播音质，已保存目标「{target}」，继续当前播放");
+                ShowToast(result.Error ?? "此档音质加载失败，已恢复当前音轨");
                 return;
             }
-            var actual = resolved.ActualQuality;
-            if (local) _bufferedAudio[resolved.Key] = new(resolved.Url, actual);
+            switched = true;
             _actualQualityTrackId = track.Id;
             _actualQualitySource = track.Source;
-            _actualTrackQuality = actual;
-            UpdateQualityBadgeTexts();
-            string result = actual is { } granted ? granted.ToDisplayName(source) : "音源未报告";
-            ShowToast(actual is { } q && q < quality
-                ? $"目标「{target}」已保存，本曲使用「{result}」（账号权益或曲目缺档）"
-                : $"音质已应用 · 目标：{target} · 实际：{result}");
+            _actualTrackQuality = result.ActualQuality;
+            string actual = result.ActualQuality != null ? QualityName(source, result.ActualQuality) :
+                _player.DescribeAudio(track)?.Badge ?? "已接入新音轨";
+            if (track.Source == MusicSource.Bilibili && quality != MediaIdentity.DefaultQuality && result.ActualQuality != quality)
+                ShowToast($"此视频返回 {actual}，目标为 {QualityName(source, quality)}");
+            else
+                ShowToast(actual);
             _ = PrefetchNextTrackUrlAsync();
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            if (IsCurrentRequest()) ShowToast($"切换音质失败：{ex.Message}；目标「{target}」已保存，继续当前播放");
-        }
+        catch (Exception error) { if (IsCurrent()) ShowToast(error.Message); }
         finally
         {
-            if (ReferenceEquals(_qualityChangeCts, cts)) _qualityChangeCts = null;
+            if (ReferenceEquals(_qualityChangeCts, request))
+            {
+                _qualityChangeCts = null;
+                _player.EndQualitySwitch(track, switched);
+                UpdateQualityBadgeTexts();
+            }
+        }
+    }
+
+    private IMusicProvider? PlaybackProvider(TrackItem track) => track.Source == MusicSource.Script
+        ? _scripts?.ForTrack(track) : FindSource(track.ProviderId);
+
+    private PlaybackCacheKey CapturePlaybackKey(TrackItem track) => new(track.Source, track.Id,
+        GetPreferredQuality(track.ProviderId), _playbackRevisions.Get(track.ProviderId), track.ProviderId,
+        track.Source == MusicSource.Bilibili ? _bilibili.SessionRevision : -1) { ResolverId = track.ResolverId };
+
+    private bool IsPlaybackCurrent(PlaybackCacheKey key) => _playbackRevisions.IsCurrent(key) &&
+        (key.SessionRevision < 0 || key.SessionRevision == _bilibili.SessionRevision);
+
+    private void InvalidateMatchSources()
+    {
+        ++_matchRevision;
+        _checkedSongs.Clear();
+        _playlistCheck?.Cancel();
+    }
+
+    private void SourceChanged(string providerId)
+    {
+        InvalidateMatchSources();
+        InvalidatePlaybackArtifacts(providerId);
+        if (providerId.StartsWith("lx-", StringComparison.Ordinal))
+        {
+            foreach (string id in ScriptRegistry.CatalogueIds().Concat(_scripts.Providers().Select(provider => provider.Id)).Distinct())
+                InvalidatePlaybackArtifacts(id);
+        }
+        _lyricsMatcher.ClearMisses();
+    }
+
+    private void InvalidatePlaybackArtifacts(string providerId)
+    {
+        _playbackRevisions.Advance(providerId);
+        foreach (var key in _streamCache.Keys.Where(key => key.ProviderId == providerId).ToArray())
+            _streamCache.Remove(key);
+        if (_prefetchedUrl is { } cached && cached.Resolution.Key.ProviderId == providerId)
+            _prefetchedUrl = null;
+        if (_audioPrefetchKey?.ProviderId == providerId)
+        {
+            _audioPrefetchCts?.Cancel();
+            _audioPrefetchKey = null;
+        }
+        foreach (var key in _bufferedAudio.Keys.Where(key => key.ProviderId == providerId).ToArray())
+        {
+            string path = _bufferedAudio[key].Path;
+            _bufferedAudio.Remove(key);
+            if (path != _workingAudioFile) TryDeleteAudio(path);
+        }
+        _player.InvalidateStalePreload();
+    }
+
+    private async Task<PlaybackResolution> ResolvePlayUrlAsync(TrackItem track, PlaybackCacheKey key,
+        CancellationToken ct, bool forceRefresh = false)
+    {
+        if (track.Source == MusicSource.Local)
+            return await Task.Run(() => LocalMusic.Resolve(track, key), ct);
+        if (PlaybackProvider(track) is not { } source)
+            return new(key, null, Error: "音源已停用或尚未安装");
+        if (forceRefresh) _streamCache.Remove(key);
+        MediaStream stream;
+        if (_streamCache.TryGetValue(key, out var hit) && hit.Until > DateTimeOffset.UtcNow)
+            stream = hit.Stream;
+        else
+        {
+            stream = source == _bilibili
+                ? await _bilibili.ResolveAsync(track, key.Quality, ct, forceRefresh)
+                : await source.ResolveAsync(track, key.Quality, ct);
+            ct.ThrowIfCancellationRequested();
+            if (stream.Url != null && IsPlaybackCurrent(key))
+            {
+                var until = DateTimeOffset.UtcNow.AddMinutes(4);
+                if (stream.Expires is { } expires && expires.AddSeconds(-20) < until) until = expires.AddSeconds(-20);
+                if (_streamCache.Count >= 64) _streamCache.Remove(_streamCache.MinBy(pair => pair.Value.Until).Key);
+                _streamCache[key] = (stream, until);
+            }
+        }
+        string? url = stream.Url == null ? null :
+            track.Source == MusicSource.Bilibili ? AudioTransport.FormatNativeUrl(stream) : stream.Url;
+        return new(key, url, stream.ActualQuality, stream.Error, stream);
+    }
+
+    private async Task<PlaybackResolution> PrepareBufferedPlaybackAsync(TrackItem track, PlaybackResolution resolved,
+        CancellationToken ct, bool forceRefresh = false)
+    {
+        if (!forceRefresh && _bufferedAudio.TryGetValue(resolved.Key, out var cached) && File.Exists(cached.Path))
+            return resolved with { Url = cached.Path, ActualQuality = cached.ActualQuality };
+        if (!forceRefresh && _audioPrefetchTask is { IsCompleted: false } pending && _audioPrefetchKey == resolved.Key)
+        {
+            await pending.WaitAsync(ct);
+            if (_bufferedAudio.TryGetValue(resolved.Key, out var ready) && File.Exists(ready.Path))
+                return resolved with { Url = ready.Path, ActualQuality = ready.ActualQuality };
+        }
+        var file = await _audioTransport.BufferAsync(resolved.Stream, ct);
+
+        if (!IsPlaybackCurrent(resolved.Key) && file != null)
+        {
+            TryDeleteAudio(file);
+            file = null;
+        }
+        return resolved with { Url = file };
+    }
+
+    private static void TryDeleteAudio(string? filename)
+    {
+        if (filename == null) return;
+        try { File.Delete(filename); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private async Task SeekNetworkAudioAsync(TrackItem track, TimeSpan position)
+    {
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(_playTrackCts?.Token ?? CancellationToken.None);
+        _streamSeekCts = request;
+        var ct = request.Token;
+        var key = CapturePlaybackKey(track);
+        bool rangedSeek = track.Source == MusicSource.Bilibili;
+        bool switched = false;
+        bool IsCurrent() => !ct.IsCancellationRequested && IsPlaybackCurrent(key) && ReferenceEquals(_player.CurrentTrack, track);
+        try
+        {
+            if (rangedSeek)
+            {
+                _player.BeginQualitySwitch(track);
+                _player.Seek(position);
+                position = _player.Position;
+            }
+            var resolved = await ResolvePlayUrlAsync(track, key, ct);
+            if (!IsCurrent()) return;
+            if (resolved.Url is { } streamUrl &&
+                await _player.SwitchQualityKeepingPositionAsync(track, streamUrl, position, _player.PlayWhenReady,
+                    false, IsCurrent, ct, OpenManagedStream(resolved, seekable: true)))
+            {
+                if (IsCurrent())
+                {
+                    switched = true;
+                    _actualQualityTrackId = track.Id;
+                    _actualQualitySource = track.Source;
+                    _actualTrackQuality = resolved.ActualQuality;
+                    UpdateQualityBadgeTexts();
+                }
+                return;
+            }
+            if (!IsCurrent()) return;
+            var buffered = await PrepareBufferedPlaybackAsync(track, resolved, ct);
+            if (!IsCurrent()) return;
+            if (buffered.Url is not { } file || !File.Exists(file))
+            {
+                ShowToast("未能缓冲到指定位置");
+                return;
+            }
+            if (!await _player.SwitchQualityKeepingPositionAsync(track, file, position, _player.PlayWhenReady, true, IsCurrent, ct) || !IsCurrent())
+                return;
+
+            switched = true;
+            if (_workingAudioFile != file) TryDeleteAudio(_workingAudioFile);
+            _workingAudioFile = file;
+            _bufferedAudio[key] = new(file, buffered.ActualQuality);
+            TrimBufferedAudio(key);
+            _actualQualityTrackId = track.Id;
+            _actualQualitySource = track.Source;
+            _actualTrackQuality = buffered.ActualQuality;
+            UpdateQualityBadgeTexts();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception error) { if (IsCurrent()) ShowToast(error.Message); }
+        finally
+        {
+            if (ReferenceEquals(_streamSeekCts, request))
+            {
+                _streamSeekCts = null;
+                if (rangedSeek && _qualityChangeCts == null) _player.EndQualitySwitch(track, switched);
+            }
         }
     }
 }
