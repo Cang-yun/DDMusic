@@ -21,16 +21,26 @@ internal static partial class Program
         var name = fixture.Control<TextBlock>("UserNameText");
         var login = fixture.Control<Button>("SettingsBiliLoginBtn");
         Set(Get(window, "_bilibili")!, "_session", "");
-        foreach (var profile in new[] { new UserProfile(), new UserProfile { UserId = 1, Nickname = "听众" },
-                     new UserProfile { UserId = 2, Nickname = new string('歌', 60) }, new UserProfile() })
+        var longName = new string('歌', 60);
+        foreach (var (profile, expectedName) in new[]
+        {
+            (new UserProfile(), "登录"),
+            (new UserProfile { UserId = 1, Nickname = "听众" }, "听众"),
+            (new UserProfile { UserId = 2, Nickname = longName }, longName),
+            (new UserProfile { UserId = 3 }, "已登录"),
+            (new UserProfile(), "登录")
+        })
         {
             Set(window, "_biliProfile", profile);
             Call(window, "UpdateBilibiliAccount");
             LayoutPreview(window.RootGrid, 1160, 740);
-            Check(name.Text == (profile.IsLoggedIn ? profile.Nickname : "B 站账号") &&
+            Check(name.Text == expectedName &&
                   login.Content.Equals(profile.IsLoggedIn ? "退出登录" : "扫码登录"),
                 "account shows the nickname or sign-in label with the corresponding settings action");
             double Center(FrameworkElement item) => item.TranslatePoint(new Point(0, item.ActualHeight / 2), row).Y;
+            if (!profile.IsLoggedIn)
+                Check(Math.Abs(Center(name) - Center(window.AvatarPlaceholder)) < 0.5,
+                    "the login text and account icon share the row center");
             Check(name.ActualHeight > 0 && name.ActualHeight <= avatar.ActualHeight &&
                   Math.Abs(Center(name) - Center(avatar)) <= 0.5 && name.TextTrimming == TextTrimming.CharacterEllipsis,
                 "account label stays on one line centered with the avatar");

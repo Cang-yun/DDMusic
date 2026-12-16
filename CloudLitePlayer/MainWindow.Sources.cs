@@ -602,8 +602,8 @@ public partial class MainWindow
     private void UpdateBilibiliAccount()
     {
         bool loggedIn = _biliProfile.IsLoggedIn;
-        UserNameText.Text = loggedIn && !string.IsNullOrWhiteSpace(_biliProfile.Nickname)
-            ? _biliProfile.Nickname : "B 站账号";
+        UserNameText.Text = !loggedIn ? "登录"
+            : string.IsNullOrWhiteSpace(_biliProfile.Nickname) ? "已登录" : _biliProfile.Nickname;
         SettingsBiliLoginBtn.Content = loggedIn ? "退出登录" : "扫码登录";
         SettingsBiliLoginBtn.ToolTip = loggedIn ? UserNameText.Text : _bilibili.HasSession ? "会话已失效，请扫码" : null;
     }

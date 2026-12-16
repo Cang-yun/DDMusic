@@ -112,6 +112,23 @@ internal static partial class Program
         Check(home.Content is Canvas { Width: 14, Height: 14 } icon &&
               icon.Children[0] is System.Windows.Shapes.Path { StrokeThickness: 1.4 },
             "the Home glyph matches the immersive window controls");
+        var transport = ((Grid)window.BigPlayModeBtn.Parent).Children.OfType<StackPanel>().Single();
+        var controls = transport.Children.OfType<Button>().ToArray();
+        window.ImmersiveLyricsLayer.Visibility = Visibility.Visible;
+        window.BigAddToPlaylistBtn.Visibility = Visibility.Visible;
+        LayoutPreview(window.RootGrid, 1160, 740);
+        foreach (var button in new[] { window.BigAddToPlaylistBtn, controls.First(), controls.Last() })
+        {
+            var glyph = (System.Windows.Shapes.Path)button.Content;
+            var bounds = glyph.RenderedGeometry.Bounds;
+            var center = glyph.TranslatePoint(new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2), button);
+            Check(!bounds.IsEmpty && Math.Abs(center.X - button.ActualWidth / 2) < 0.5 &&
+                  Math.Abs(center.Y - button.ActualHeight / 2) < 0.5,
+                $"{button.ToolTip} centers the visible path in its hit target");
+        }
+        window.ImmersiveLyricsLayer.Visibility = Visibility.Collapsed;
+        window.BigAddToPlaylistBtn.Visibility = Visibility.Collapsed;
+
         bool Back()
         {
             var e = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.XButton1)

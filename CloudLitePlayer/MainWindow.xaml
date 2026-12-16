@@ -1984,18 +1984,18 @@
                     <Grid x:Name="SidebarUserCard" Grid.Row="6" Height="54" Background="Transparent"
                           Cursor="Hand" MouseLeftButtonUp="UserCard_Click">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="52"/>
+                            <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <Button x:Name="AvatarButton" Grid.Column="0" Width="52" Height="54" Style="{StaticResource GhostIconButtonStyle}"
-                                    Padding="0" ToolTip="B 站账号" Click="AvatarButton_Click">
+                        <Button x:Name="AvatarButton" Grid.Column="0" Width="52" Height="54" Margin="10,0,0,0"
+                                Style="{StaticResource GhostIconButtonStyle}" ToolTip="{Binding Text, ElementName=UserNameText}" Click="AvatarButton_Click">
                             <Border x:Name="AvatarBorder" Width="30" Height="30" CornerRadius="{x:Static helpers:UiMetrics.ArtworkCorners}" Background="Transparent"
-                                    HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="B 站账号">
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Grid>
-                                    <Viewbox x:Name="AvatarPlaceholder" Width="16" Height="16">
+                                    <Viewbox x:Name="AvatarPlaceholder" Width="18" Height="18">
                                         <Canvas Width="24" Height="24">
                                             <Path Stroke="{DynamicResource ThemeIconFill}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                                  Data="M12,4.6 A3.9,3.9 0 1 0 12,12.4 A3.9,3.9 0 1 0 12,4.6 Z M4.8,20.2 C4.8,16.6 8,14.4 12,14.4 C16,14.4 19.2,16.6 19.2,20.2"/>
+                                                  Data="M12,4.8 A3.6,3.6 0 1 0 12,12 A3.6,3.6 0 1 0 12,4.8 Z M4.8,19.2 C4.8,16 8,14 12,14 C16,14 19.2,16 19.2,19.2"/>
                                         </Canvas>
                                     </Viewbox>
                                     <Rectangle RadiusX="{x:Static helpers:UiMetrics.ArtworkRadius}" RadiusY="{x:Static helpers:UiMetrics.ArtworkRadius}" Width="30" Height="30">
@@ -2006,8 +2006,9 @@
                                 </Grid>
                             </Border>
                         </Button>
-                        <TextBlock x:Name="UserNameText" Grid.Column="1" Text="B 站账号" FontSize="13" FontWeight="SemiBold"
-                                   VerticalAlignment="Center" Margin="2,0,12,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                        <TextBlock x:Name="UserNameText" Grid.Column="1" Text="登录" FontSize="13" FontWeight="SemiBold"
+                                   LineHeight="15.75" LineStackingStrategy="BlockLineHeight"
+                                   VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource ThemeTextPrimary}"/>
                     </Grid>
                 </Grid>
@@ -2610,7 +2611,7 @@
                                         <Button x:Name="BigAddToPlaylistBtn" Width="24" Margin="5,0,0,0" Padding="0" Visibility="Collapsed"
                                                 ToolTip="加入我的歌单" AutomationProperties.Name="加入我的歌单"
                                                 Style="{StaticResource ImmersiveUtilityButtonStyle}" Click="BigAddToPlaylist_Click">
-                                            <Path Data="M0,5 H10 M5,0 V10" Stroke="{DynamicResource ThemeIconFill}" StrokeThickness="{x:Static helpers:UiMetrics.IconStroke}"
+                                            <Path Width="24" Height="24" Data="M7,12 H17 M12,7 V17" Stroke="{DynamicResource ThemeIconFill}" StrokeThickness="{x:Static helpers:UiMetrics.IconStroke}"
                                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                         </Button>
                                         <Button x:Name="DesktopLyricsToggleBtn" Content="词" FontSize="12.5" FontWeight="SemiBold"
@@ -2649,11 +2650,10 @@
                                 </Viewbox>
                             </Button>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center">
-                                <Button Width="48" Height="44" ToolTip="上一首"
+                                <Button Width="48" Height="44" UseLayoutRounding="False" ToolTip="上一首"
                                         Style="{StaticResource GhostIconButtonStyle}" Click="PrevBtn_Click">
-                                    <Viewbox Width="23" Height="23">
-                                        <Path Data="{StaticResource IconPrevGeometry}" Fill="{DynamicResource ThemeIconFill}"/>
-                                    </Viewbox>
+                                    <Path Width="22" Height="16" Stretch="Fill" Data="{StaticResource IconPrevGeometry}"
+                                          Fill="{DynamicResource ThemeIconFill}"/>
                                 </Button>
                                 <Button Width="54" Height="50" Margin="20,0" ToolTip="播放 / 暂停"
                                         Style="{StaticResource GhostIconButtonStyle}" Click="PlayPauseBtn_Click">
@@ -2662,11 +2662,10 @@
                                               Stretch="Uniform" Margin="2,0,0,0"/>
                                     </Viewbox>
                                 </Button>
-                                <Button Width="48" Height="44" ToolTip="下一首"
+                                <Button Width="48" Height="44" UseLayoutRounding="False" ToolTip="下一首"
                                         Style="{StaticResource GhostIconButtonStyle}" Click="NextBtn_Click">
-                                    <Viewbox Width="23" Height="23">
-                                        <Path Data="{StaticResource IconNextGeometry}" Fill="{DynamicResource ThemeIconFill}"/>
-                                    </Viewbox>
+                                    <Path Width="22" Height="16" Stretch="Fill" Data="{StaticResource IconNextGeometry}"
+                                          Fill="{DynamicResource ThemeIconFill}"/>
                                 </Button>
                             </StackPanel>
                             <Button x:Name="BigLikeBtn" Grid.Column="2" Width="36" Height="36"
