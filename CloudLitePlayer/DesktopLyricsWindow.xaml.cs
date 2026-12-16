@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls.Primitives;
@@ -9,103 +7,12 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using CloudLitePlayer.Models;
+using CloudLitePlayer.Services;
 
 namespace CloudLitePlayer;
 
 public partial class DesktopLyricsWindow : Window
 {
-    public sealed class DesktopLyricItem : INotifyPropertyChanged
-    {
-        public string Text { get; init; } = string.Empty;
-        public string Translation { get; init; } = string.Empty;
-        public bool HasTranslation => !string.IsNullOrWhiteSpace(Translation);
-
-        private bool _showTranslation = true;
-        public bool ShowTranslation
-        {
-            get => _showTranslation;
-            set
-            {
-                if (_showTranslation != value)
-                {
-                    _showTranslation = value;
-                    OnPropertyChanged();
-                    OnPropertyChanged(nameof(ShouldShowTranslation));
-                }
-            }
-        }
-        public bool ShouldShowTranslation => HasTranslation && ShowTranslation;
-
-        private double _lineOpacity = 0.24;
-        public double LineOpacity
-        {
-            get => _lineOpacity;
-            set
-            {
-                if (Math.Abs(_lineOpacity - value) > 0.005)
-                {
-                    _lineOpacity = value;
-                    OnPropertyChanged();
-                }
-            }
-        }
-
-        private double _mainFontSize = 22.0;
-        public double MainFontSize
-        {
-            get => _mainFontSize;
-            set
-            {
-                if (Math.Abs(_mainFontSize - value) > 0.05)
-                {
-                    _mainFontSize = value;
-                    OnPropertyChanged();
-                    OnPropertyChanged(nameof(MainLineHeight));
-                    OnPropertyChanged(nameof(TransFontSize));
-                }
-            }
-        }
-
-        public double MainLineHeight => Math.Round(_mainFontSize * 1.32);
-        public double TransFontSize => Math.Max(11.0, Math.Round(_mainFontSize * 0.64));
-
-        public event PropertyChangedEventHandler? PropertyChanged;
-        private void OnPropertyChanged([CallerMemberName] string? name = null)
-            => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
-    }
-
-    public sealed record DesktopLyricsConfig(
-        string Style,
-        double ClassicFontSize,
-        double ImmersiveFontSize,
-        double Opacity,
-        double ClassicWidth,
-        double ClassicHeight,
-        double ImmersiveWidth,
-        double ImmersiveHeight,
-        double Left,
-        double Top);
-
-    private static readonly CubicEase EaseOutCubic = CreateFrozenEase();
-    private static readonly SolidColorBrush BrushModeOnBg = FreezeBrush(Color.FromArgb(68, 255, 255, 255));
-    private static readonly SolidColorBrush BrushModeOnBorder = FreezeBrush(Color.FromArgb(145, 255, 255, 255));
-    private static readonly SolidColorBrush BrushModeOffBg = FreezeBrush(Color.FromArgb(26, 255, 255, 255));
-    private static readonly SolidColorBrush BrushModeOffBorder = FreezeBrush(Color.FromArgb(64, 255, 255, 255));
-
-    private static SolidColorBrush FreezeBrush(Color c)
-    {
-        var b = new SolidColorBrush(c);
-        b.Freeze();
-        return b;
-    }
-
-    private static CubicEase CreateFrozenEase()
-    {
-        var e = new CubicEase { EasingMode = EasingMode.EaseOut };
-        e.Freeze();
-        return e;
-    }
-
     private const int GWL_EXSTYLE = -20;
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -123,143 +30,126 @@ public partial class DesktopLyricsWindow : Window
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
     private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
-    private bool _isImmersiveMode = true;
-    private double _classicFontSize = 26.0;
-    private double _immersiveFontSize = 22.0;
-    private double _lyricOpacity = 0.92;
-    private double _classicWidth = 740.0;
-    private double _classicHeight = 152.0;
-    private double _immersiveWidth = 460.0;
-    private double _immersiveHeight = 360.0;
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out ScreenPoint point);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ScreenPoint { public int X, Y; }
 
-    private bool _showTranslation = true;
-    private bool _hasTranslationInTrack;
-    private bool _isClickThrough;
-    private bool _isDraggingControl;
-    private bool _suppressSliderCallback;
-    private string _lastMainText = string.Empty;
-    private string _lastTransText = string.Empty;
-    private string _fallbackTitle = AppInfo.Name;
-    private string _fallbackArtist = string.Empty;
-
-    private List<DesktopLyricItem> _items = [];
-    private int _activeIndex = -1;
-    private double _targetScrollOffset;
-    private double _currentScrollOffset;
-    private bool _isSmoothScrolling;
-    private DateTime _manualScrollUntil = DateTime.MinValue;
-
+    private readonly DispatcherTimer _lockedHover = new() { Interval = TimeSpan.FromMilliseconds(125) };
+    private AppSettings _settings = new();
+    private DesktopLyricOptions StyleOptions => _settings.DesktopLyrics;
+    private string _mode = "";
+    private bool _locked, _playing, _fullscreen, _hidden, _hovered, _hoverDim, _previewing;
+    private Point? _drag;
+    private bool _browsing;
+    private readonly Brush _hitArea;
+    internal bool Suppressed => _hidden;
     public event Action? PrevRequested;
     public event Action? PlayPauseRequested;
     public event Action? NextRequested;
-    public event Action? TranslateToggleRequested;
     public event Action? ClickThroughRequested;
     public event Action? RestoreMainRequested;
     public event Action? HideRequested;
-    public event Action<DesktopLyricsConfig>? ConfigChanged;
+    public event Action? SettingsRequested;
+    public event Action? ConfigChanged;
 
     public DesktopLyricsWindow()
     {
         InitializeComponent();
-        SourceInitialized += (_, _) =>
+        _hitArea = Background;
+        _lockedHover.Tick += (_, _) =>
         {
-            ApplyWin32ExStyles();
-            EnsureTopmostNoActivate();
+            if (!GetCursorPos(out var cursor)) return;
+            var pos = PointFromScreen(new Point(cursor.X, cursor.Y));
+            DimText(new Rect(RenderSize).Contains(pos));
         };
+        SourceInitialized += (_, _) => ApplyWin32ExStyles();
         IsVisibleChanged += (_, _) =>
         {
-            if (!IsVisible) StopSmoothScroll();
+            if (!IsVisible)
+            {
+                ShowTools(false, instant: true);
+                if (IsMouseCaptured) ReleaseMouseCapture();
+            }
+            UpdateVisibilityState();
         };
-        Closed += (_, _) => StopSmoothScroll();
+        Lyrics.SizeChanged += (_, _) => UpdateEdgeMask();
+        Closed += (_, _) => { _lockedHover.Stop(); Lyrics.Suspend(true); };
+        LostMouseCapture += (_, _) => _drag = null;
     }
 
-    public void ApplySavedConfig(
-        string style,
-        double classicFontSize,
-        double immersiveFontSize,
-        double opacity,
-        double classicWidth,
-        double classicHeight,
-        double immersiveWidth,
-        double immersiveHeight,
-        double? left,
-        double? top,
-        bool showTranslation,
-        bool clickThrough)
+    internal void ApplySettings(AppSettings settings, bool restore = false)
     {
-        _isImmersiveMode = !string.Equals(style, "Classic", StringComparison.OrdinalIgnoreCase);
-        _classicFontSize = Math.Clamp(classicFontSize, 16.0, 48.0);
-        _immersiveFontSize = Math.Clamp(immersiveFontSize, 14.0, 40.0);
-        _lyricOpacity = Math.Clamp(opacity, 0.20, 1.0);
-        _classicWidth = Math.Clamp(classicWidth, MinWidth, MaxWidth);
-        _classicHeight = Math.Clamp(classicHeight, MinHeight, 420.0);
-        _immersiveWidth = Math.Clamp(immersiveWidth, MinWidth, MaxWidth);
-        _immersiveHeight = Math.Clamp(immersiveHeight, 180.0, MaxHeight);
-        _showTranslation = showTranslation;
-        _isClickThrough = clickThrough;
-
-        ApplyModeWindowBounds(preserveAnchor: false);
-
-        var wa = SystemParameters.WorkArea;
-        if (left.HasValue && top.HasValue)
+        _settings = settings;
+        if (restore || _mode != settings.DesktopLyricsStyle)
         {
-            Left = Math.Clamp(left.Value, wa.Left - Width + 100, wa.Right - 100);
-            Top = Math.Clamp(top.Value, wa.Top, wa.Bottom - 60);
+            _mode = settings.DesktopLyricsStyle;
+            var wa = SystemParameters.WorkArea;
+            (double width, double height) = _mode switch
+            {
+                "Classic" => (settings.DesktopLyricsWidth, settings.DesktopLyricsHeight),
+                "Vertical" => (StyleOptions.VerticalWidth, StyleOptions.VerticalHeight),
+                _ => (settings.DesktopLyricsImmersiveWidth, settings.DesktopLyricsImmersiveHeight)
+            };
+            Width = Math.Clamp(width, MinWidth, Math.Max(MinWidth, Math.Min(MaxWidth, wa.Width)));
+            Height = Math.Clamp(height, MinHeight, Math.Max(MinHeight, Math.Min(MaxHeight, wa.Height)));
+            var classic = _mode == "Classic";
+            double x = settings.DesktopLyricsLeft ?? (classic ? wa.Left + (wa.Width - Width) / 2 : wa.Right - Width - 28);
+            double y = settings.DesktopLyricsTop ?? (classic ? wa.Bottom - Height - 36 : wa.Top + (wa.Height - Height) / 2);
+            // Keep secondary monitor positions. Rescue a window from a disconnected display.
+            double left = SystemParameters.VirtualScreenLeft, top = SystemParameters.VirtualScreenTop;
+            Left = Math.Clamp(x, left, Math.Max(left, left + SystemParameters.VirtualScreenWidth - Width));
+            Top = Math.Clamp(y, top, Math.Max(top, top + SystemParameters.VirtualScreenHeight - Height));
         }
-        else if (_isImmersiveMode)
-        {
-            Left = wa.Right - Width - 28.0;
-            Top = wa.Top + (wa.Height - Height) / 2.0;
-        }
-        else
-        {
-            Left = wa.Left + (wa.Width - Width) / 2.0;
-            Top = wa.Bottom - Height - 36.0;
-        }
-
-        ApplyModeVisuals();
-        ApplyFontSizeVisual();
-        ApplyOpacityVisual();
-        UpdateTranslateButtonVisual();
-        SetClickThrough(_isClickThrough);
+        MinWidth = StyleOptions.PlaybackControls ? 336 : 264;
+        ControlBar.VerticalAlignment = _mode == "Immersive" && StyleOptions.AnchorStart
+            ? VerticalAlignment.Bottom : VerticalAlignment.Top;
+        Lyrics.Configure(settings);
+        if (_hoverDim) Lyrics.Opacity = .06;
+        UpdateEdgeMask();
+        PlaybackControls.Visibility = StyleOptions.PlaybackControls ? Visibility.Visible : Visibility.Collapsed;
+        PinBtn.BorderBrush = StyleOptions.Pin ? (Brush)FindResource("ThemeTrackFillBrush") : Brushes.Transparent;
+        PinBtn.ToolTip = StyleOptions.Pin ? "取消置顶" : "置顶";
+        Topmost = StyleOptions.Pin;
+        SetClickThrough(settings.DesktopLyricsClickThrough);
     }
+
+    internal void SetLyricsList(IReadOnlyList<LyricLine> lines, TrackItem? track, LocalLibrary.SavedLyric? saved = null)
+    {
+        var data = DesktopWordTiming.Build(lines, saved?.Value?.WordLyric, saved?.OffsetMs ?? 0);
+        Lyrics.SetLines(data, string.IsNullOrWhiteSpace(track?.Name) ? AppInfo.Name : track.Name, track?.Artists ?? "");
+    }
+
+    internal void SetPosition(int index, TimeSpan position) => Lyrics.SetPosition(index, (int)position.TotalMilliseconds);
 
     public void SetClickThrough(bool enabled)
     {
-        _isClickThrough = enabled;
+        _locked = enabled;
         IsHitTestVisible = !enabled;
         if (enabled)
         {
-            _isDraggingControl = false;
-            HoverFrameBorder.BeginAnimation(OpacityProperty, null);
-            HoverFrameBorder.Opacity = 0;
-            ControlBar.BeginAnimation(OpacityProperty, null);
-            ControlBar.Opacity = 0;
-            ControlBar.IsHitTestVisible = false;
-            ResizeCornerThumb.BeginAnimation(OpacityProperty, null);
-            ResizeCornerThumb.Opacity = 0;
+            if (IsMouseCaptured) ReleaseMouseCapture();
+            ShowTools(false, instant: true);
+            Lyrics.ResumeFollow();
         }
+        UpdateVisibilityState();
         ApplyWin32ExStyles();
     }
 
     private void ApplyWin32ExStyles()
     {
+        // A layered window needs non-zero alpha in the drag area only when unlocked.
+        Background = _hidden || _locked ? Brushes.Transparent : _hitArea;
         var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd == IntPtr.Zero)
-            return;
-
-        long exStyle = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
-        exStyle |= WS_EX_TOOLWINDOW;
-        if (_isClickThrough)
-            exStyle |= WS_EX_TRANSPARENT;
-        else
-            exStyle &= ~WS_EX_TRANSPARENT;
-        SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(exStyle));
+        if (hwnd == IntPtr.Zero) return;
+        long flags = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() | WS_EX_TOOLWINDOW;
+        flags = _locked || _hidden ? flags | WS_EX_TRANSPARENT : flags & ~WS_EX_TRANSPARENT;
+        SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(flags));
     }
 
     public void EnsureTopmostNoActivate()
     {
-        Topmost = true;
+        if (!StyleOptions.Pin) return;
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != IntPtr.Zero)
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -267,566 +157,212 @@ public partial class DesktopLyricsWindow : Window
 
     public void SetPlayState(bool isPlaying)
     {
-        var iconKey = isPlaying ? "IconPauseGeometry" : "IconPlayGeometry";
-        if (Application.Current.Resources[iconKey] is Geometry geom)
-        {
-            DeskPlayPauseIcon.Data = geom;
-            DeskPlayPauseIcon.Margin = isPlaying ? new Thickness(0) : new Thickness(1.5, 0, 0, 0);
-        }
+        _playing = isPlaying;
+        Lyrics.SetPlaying(isPlaying);
+        DeskPlayPauseIcon.Data = (Geometry)FindResource(isPlaying ? "IconPauseGeometry" : "IconPlayGeometry");
+        UpdateVisibilityState();
     }
 
-    public void SetTrackFallback(TrackItem? track, bool hasTranslation)
+    internal void SetFullscreen(bool fullscreen)
     {
-        _hasTranslationInTrack = hasTranslation;
-        _fallbackTitle = track != null && !string.IsNullOrWhiteSpace(track.Name) ? track.Name : AppInfo.Name;
-        _fallbackArtist = track?.Artists ?? string.Empty;
-        ImmersiveFallbackTitle.Text = _fallbackTitle;
-        ImmersiveFallbackSub.Text = _fallbackArtist;
-        UpdateTranslateButtonVisual();
-
-        if (string.IsNullOrEmpty(_lastMainText))
-            SetClassicDisplayText(_fallbackTitle, _fallbackArtist, animate: false);
+        if (_fullscreen == fullscreen) return;
+        _fullscreen = fullscreen;
+        UpdateVisibilityState();
     }
 
-    public void SetLyricsList(IReadOnlyList<LyricLine> lines, TrackItem? track)
+    internal void PreviewSettings(bool preview)
     {
-        _hasTranslationInTrack = lines.Any(l => l.HasTranslation);
-        _fallbackTitle = track != null && !string.IsNullOrWhiteSpace(track.Name) ? track.Name : AppInfo.Name;
-        _fallbackArtist = track?.Artists ?? string.Empty;
-        ImmersiveFallbackTitle.Text = _fallbackTitle;
-        ImmersiveFallbackSub.Text = _fallbackArtist;
-
-        _activeIndex = -1;
-        StopSmoothScroll();
-
-        var built = new List<DesktopLyricItem>(lines.Count);
-        foreach (var l in lines)
-        {
-            built.Add(new DesktopLyricItem
-            {
-                Text = l.Text,
-                Translation = l.Translation,
-                ShowTranslation = _showTranslation,
-                MainFontSize = _immersiveFontSize,
-                LineOpacity = 0.24
-            });
-        }
-        _items = built;
-        ImmersiveLyricsItemsControl.ItemsSource = _items;
-
-        bool empty = _items.Count == 0;
-        ImmersiveScrollViewer.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
-        ImmersiveFallbackPanel.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
-        if (!empty)
-        {
-            ImmersiveScrollViewer.ScrollToVerticalOffset(0);
-            _currentScrollOffset = 0;
-            _targetScrollOffset = 0;
-        }
-        else
-        {
-            SetClassicDisplayText(_fallbackTitle, _fallbackArtist, animate: false);
-        }
-
-        UpdateTranslateButtonVisual();
+        _previewing = preview;
+        UpdateVisibilityState();
     }
 
-    public void SetTranslationState(bool showTranslation, bool hasTranslationInTrack)
+    private void UpdateVisibilityState()
     {
-        _showTranslation = showTranslation;
-        _hasTranslationInTrack = hasTranslationInTrack;
-        foreach (var item in _items)
-            item.ShowTranslation = showTranslation;
-        UpdateTranslateButtonVisual();
-
-        if (_isImmersiveMode && _activeIndex >= 0 && _activeIndex < _items.Count)
+        bool hide = !_previewing && ((_fullscreen && StyleOptions.HideInFullscreen) ||
+            (!_playing && StyleOptions.HideWhenPaused && !_hovered));
+        if (hide != _hidden)
         {
-            int idx = _activeIndex;
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => ScrollImmersiveToCenter(idx, immediate: false));
+            _hidden = hide;
+            if (hide) ShowTools(false, instant: true);
+            Surface.IsHitTestVisible = !hide;
+            Fade(Surface, hide ? 0 : 1);
+            ApplyWin32ExStyles();
         }
+        _lockedHover.IsEnabled = _locked && IsVisible && !hide && StyleOptions.HideOnHover;
+        if (!_lockedHover.IsEnabled) DimText(_hovered && StyleOptions.HideOnHover && !hide);
+        Lyrics.Suspend(hide || !IsVisible);
     }
 
-    public void UpdateActiveLine(int index, LyricLine? line)
+    private static void Fade(UIElement element, double opacity, bool instant = false)
     {
-        // 1) 更新传统单行模式文本
-        if (line == null || string.IsNullOrWhiteSpace(line.Text))
-        {
-            SetClassicDisplayText(_fallbackTitle, _fallbackArtist, animate: false);
-        }
-        else
-        {
-            var main = line.Text.Trim();
-            var trans = (_showTranslation && line.HasTranslation) ? line.Translation.Trim() : string.Empty;
-            SetClassicDisplayText(main, trans, animate: !_isImmersiveMode);
-        }
-
-        // 2) 更新歌词页多行滚动模式高亮与平滑居中
-        if (_items.Count == 0)
-            return;
-
-        int clamped = (index >= 0 && index < _items.Count) ? index : -1;
-        int prev = _activeIndex;
-        _activeIndex = clamped;
-
-        int anchor = clamped < 0 ? 0 : clamped;
-        int other = prev < 0 ? 0 : prev;
-        int from = Math.Max(0, Math.Min(anchor, other) - 8);
-        int to = Math.Min(_items.Count - 1, Math.Max(anchor, other) + 8);
-        for (int i = from; i <= to; i++)
-        {
-            int dist = clamped < 0 ? 99 : Math.Abs(i - clamped);
-            _items[i].LineOpacity = dist switch
-            {
-                0 => 1.0,
-                1 => 0.50,
-                2 => 0.34,
-                3 => 0.22,
-                _ => 0.14
-            };
-        }
-
-        if (_isImmersiveMode && clamped >= 0 && DateTime.UtcNow >= _manualScrollUntil)
-        {
-            ScrollImmersiveToCenter(clamped, immediate: prev < 0);
-        }
+        double from = element.Opacity;
+        element.BeginAnimation(OpacityProperty, null);
+        element.Opacity = opacity;
+        if (!instant && Math.Abs(from - opacity) > .01)
+            element.BeginAnimation(OpacityProperty, new DoubleAnimation(from, opacity, TimeSpan.FromMilliseconds(160))
+                { FillBehavior = FillBehavior.Stop });
     }
 
-    private void ScrollImmersiveToCenter(int index, bool immediate)
+    private void DimText(bool dim)
     {
-        if (index < 0 || index >= _items.Count || ImmersiveScrollViewer.ViewportHeight <= 1)
-            return;
-
-        if (ImmersiveLyricsItemsControl.ItemContainerGenerator.ContainerFromIndex(index) is not FrameworkElement container)
-        {
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
-            {
-                if (_isImmersiveMode && _activeIndex == index &&
-                    ImmersiveLyricsItemsControl.ItemContainerGenerator.ContainerFromIndex(index) is FrameworkElement loadedContainer)
-                {
-                    ScrollContainerToCenter(loadedContainer, immediate: true);
-                }
-            });
-            return;
-        }
-
-        ScrollContainerToCenter(container, immediate);
+        if (dim == _hoverDim) return;
+        _hoverDim = dim;
+        Fade(Lyrics, dim ? .06 : Math.Clamp(_settings.DesktopLyricsOpacity, .06, 1));
     }
 
-    private void ScrollContainerToCenter(FrameworkElement container, bool immediate)
+    // Fade boundary fragments and leave the center of the lyric stationary while tools appear.
+    private void UpdateEdgeMask()
     {
-        try
+        if (_mode == "Classic") { Lyrics.OpacityMask = null; return; }
+        bool vertical = _mode == "Vertical";
+        double span = Math.Max(1, vertical ? Lyrics.ActualWidth : Lyrics.ActualHeight);
+        double edge = Math.Min(.1, 18 / span);
+        double inset = _hovered && !vertical ? Math.Min(.32, 38 / span) : 0;
+        double first = ControlBar.VerticalAlignment == VerticalAlignment.Top ? inset : 0;
+        double last = ControlBar.VerticalAlignment == VerticalAlignment.Bottom ? 1 - inset : 1;
+        var mask = new LinearGradientBrush
         {
-            var rel = container.TransformToAncestor(ImmersiveScrollViewer).Transform(new Point(0, 0));
-            double absoluteTop = rel.Y + ImmersiveScrollViewer.VerticalOffset;
-            double desired = absoluteTop - (ImmersiveScrollViewer.ViewportHeight - container.ActualHeight) / 2.0;
-            desired = Math.Clamp(desired, 0, Math.Max(0, ImmersiveScrollViewer.ScrollableHeight));
-
-            if (immediate || !IsVisible)
-            {
-                StopSmoothScroll();
-                _currentScrollOffset = desired;
-                _targetScrollOffset = desired;
-                ImmersiveScrollViewer.ScrollToVerticalOffset(desired);
-                return;
-            }
-
-            _targetScrollOffset = desired;
-            _currentScrollOffset = ImmersiveScrollViewer.VerticalOffset;
-            if (!_isSmoothScrolling)
-            {
-                _isSmoothScrolling = true;
-                CompositionTarget.Rendering += OnSmoothScrollRendering;
-            }
-        }
-        catch { }
+            MappingMode = BrushMappingMode.Absolute,
+            StartPoint = new(0, 0), EndPoint = vertical ? new(span, 0) : new(0, span)
+        };
+        mask.GradientStops.Add(new(Colors.Transparent, first));
+        mask.GradientStops.Add(new(Colors.Black, first + edge));
+        mask.GradientStops.Add(new(Colors.Black, last - edge));
+        mask.GradientStops.Add(new(Colors.Transparent, last));
+        mask.Freeze();
+        Lyrics.OpacityMask = mask;
     }
 
-    private void OnSmoothScrollRendering(object? sender, EventArgs e)
+    private void ShowTools(bool visible, bool instant = false)
     {
-        if (!_isSmoothScrolling || !IsVisible || !_isImmersiveMode)
-        {
-            StopSmoothScroll();
-            return;
-        }
-
-        double diff = _targetScrollOffset - _currentScrollOffset;
-        if (Math.Abs(diff) < 0.35)
-        {
-            _currentScrollOffset = _targetScrollOffset;
-            ImmersiveScrollViewer.ScrollToVerticalOffset(_currentScrollOffset);
-            StopSmoothScroll();
-            return;
-        }
-
-        _currentScrollOffset += diff * 0.16;
-        ImmersiveScrollViewer.ScrollToVerticalOffset(_currentScrollOffset);
-    }
-
-    private void StopSmoothScroll()
-    {
-        if (_isSmoothScrolling)
-        {
-            _isSmoothScrolling = false;
-            CompositionTarget.Rendering -= OnSmoothScrollRendering;
-        }
-    }
-
-    private void SetClassicDisplayText(string main, string trans, bool animate)
-    {
-        bool changed = !string.Equals(main, _lastMainText, StringComparison.Ordinal) ||
-                       !string.Equals(trans, _lastTransText, StringComparison.Ordinal);
-        if (!changed)
-            return;
-
-        _lastMainText = main;
-        _lastTransText = trans;
-
-        MainLyricText.Text = main;
-        if (string.IsNullOrEmpty(trans))
-        {
-            TransLyricText.Text = string.Empty;
-            TransLyricText.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            TransLyricText.Text = trans;
-            TransLyricText.Visibility = Visibility.Visible;
-        }
-
-        if (animate && IsVisible)
-        {
-            MainLyricTranslate.BeginAnimation(TranslateTransform.YProperty,
-                new DoubleAnimation(8.0, 0.0, TimeSpan.FromMilliseconds(200)) { EasingFunction = EaseOutCubic });
-            MainLyricText.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(0.35, 1.0, TimeSpan.FromMilliseconds(200)) { EasingFunction = EaseOutCubic });
-        }
-    }
-
-    private void ApplyModeWindowBounds(bool preserveAnchor)
-    {
-        double targetW = _isImmersiveMode ? _immersiveWidth : _classicWidth;
-        double targetH = _isImmersiveMode ? _immersiveHeight : _classicHeight;
-
-        if (preserveAnchor)
-        {
-            double centerX = Left + Width / 2.0;
-            double centerY = Top + Height / 2.0;
-            Width = targetW;
-            Height = targetH;
-            var wa = SystemParameters.WorkArea;
-            Left = Math.Clamp(centerX - Width / 2.0, wa.Left, Math.Max(wa.Left, wa.Right - Width));
-            Top = Math.Clamp(centerY - Height / 2.0, wa.Top, Math.Max(wa.Top, wa.Bottom - Height));
-        }
-        else
-        {
-            Width = targetW;
-            Height = targetH;
-        }
-    }
-
-    private void ApplyModeVisuals()
-    {
-        ImmersiveLyricsContainer.Visibility = _isImmersiveMode ? Visibility.Visible : Visibility.Collapsed;
-        ClassicLyricsContainer.Visibility = _isImmersiveMode ? Visibility.Collapsed : Visibility.Visible;
-
-        ModeToggleBtnText.Text = _isImmersiveMode ? "歌词页" : "单行";
-        if (_isImmersiveMode)
-        {
-            ModeToggleBtn.Background = BrushModeOnBg;
-            ModeToggleBtn.BorderBrush = BrushModeOnBorder;
-            ModeToggleBtn.ToolTip = "当前：歌词页多行滚动模式（点击切换为传统单行模式）";
-        }
-        else
-        {
-            ModeToggleBtn.Background = BrushModeOffBg;
-            ModeToggleBtn.BorderBrush = BrushModeOffBorder;
-            ModeToggleBtn.ToolTip = "当前：传统单行模式（点击切换为歌词页多行滚动模式）";
-        }
-
-        UpdateImmersiveSpacers();
-    }
-
-    private void UpdateImmersiveSpacers()
-    {
-        double h = Math.Max(80.0, (ActualHeight > 0 ? ActualHeight : Height) * 0.40);
-        ImmersiveTopSpacer.Height = h;
-        ImmersiveBottomSpacer.Height = h;
-    }
-
-    private void ApplyFontSizeVisual()
-    {
-        double activeSize = _isImmersiveMode ? _immersiveFontSize : _classicFontSize;
-        FontSizeLabel.Text = ((int)Math.Round(activeSize)).ToString();
-
-        MainLyricText.FontSize = _classicFontSize;
-        TransLyricText.FontSize = Math.Max(12.0, Math.Round(_classicFontSize * 0.62));
-
-        ImmersiveFallbackTitle.FontSize = _immersiveFontSize;
-        ImmersiveFallbackSub.FontSize = Math.Max(12.0, Math.Round(_immersiveFontSize * 0.64));
-        foreach (var item in _items)
-            item.MainFontSize = _immersiveFontSize;
-    }
-
-    private void ApplyOpacityVisual()
-    {
-        LyricsContentContainer.Opacity = _lyricOpacity;
-        OpacityLabel.Text = $"{(int)Math.Round(_lyricOpacity * 100)}%";
-        _suppressSliderCallback = true;
-        OpacitySlider.Value = _lyricOpacity;
-        _suppressSliderCallback = false;
-    }
-
-    private void UpdateTranslateButtonVisual()
-    {
-        if (_showTranslation)
-        {
-            DeskTranslateBtn.BorderBrush = (Brush)FindResource("ThemeTrackFillBrush");
-            DeskTranslateBtnText.Foreground = (Brush)FindResource("ThemeTextPrimary");
-            DeskTranslateBtn.ToolTip = _hasTranslationInTrack
-                ? "歌词翻译：已开启（点击切换为仅原文）"
-                : "歌词翻译：已开启（当前歌曲暂无译文）";
-        }
-        else
-        {
-            DeskTranslateBtn.BorderBrush = Brushes.Transparent;
-            DeskTranslateBtnText.Foreground = (Brush)FindResource("ThemeIconFill");
-            DeskTranslateBtn.ToolTip = _hasTranslationInTrack
-                ? "歌词翻译：已关闭（点击开启译文）"
-                : "歌词翻译：已关闭（当前歌曲暂无译文）";
-        }
-    }
-
-    private void EmitConfigChanged()
-    {
-        if (_isImmersiveMode)
-        {
-            _immersiveWidth = Width;
-            _immersiveHeight = Height;
-        }
-        else
-        {
-            _classicWidth = Width;
-            _classicHeight = Height;
-        }
-
-        ConfigChanged?.Invoke(new DesktopLyricsConfig(
-            _isImmersiveMode ? "Immersive" : "Classic",
-            _classicFontSize,
-            _immersiveFontSize,
-            _lyricOpacity,
-            _classicWidth,
-            _classicHeight,
-            _immersiveWidth,
-            _immersiveHeight,
-            Left,
-            Top));
-    }
-
-    private void Window_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (_isImmersiveMode)
-        {
-            UpdateImmersiveSpacers();
-            if (_activeIndex >= 0 && _activeIndex < _items.Count)
-                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => ScrollImmersiveToCenter(_activeIndex, immediate: true));
-        }
-    }
-
-    private void SetHoverUiVisible(bool visible)
-    {
-        var dur = TimeSpan.FromMilliseconds(visible ? 160 : 220);
-        double target = visible ? 1.0 : 0.0;
-        HoverFrameBorder.BeginAnimation(OpacityProperty, new DoubleAnimation(target, dur) { EasingFunction = EaseOutCubic });
-        ControlBar.BeginAnimation(OpacityProperty, new DoubleAnimation(target, dur) { EasingFunction = EaseOutCubic });
-        ResizeCornerThumb.BeginAnimation(OpacityProperty, new DoubleAnimation(target, dur) { EasingFunction = EaseOutCubic });
+        _hovered = visible;
+        UpdateEdgeMask();
+        Fade(HoverFrame, visible ? 1 : 0, instant);
+        Fade(ControlBar, visible ? 1 : 0, instant);
         ControlBar.IsHitTestVisible = visible;
+        DimText(visible && StyleOptions.HideOnHover);
     }
 
     private void Window_MouseEnter(object sender, MouseEventArgs e)
     {
-        if (_isClickThrough) return;
-        SetHoverUiVisible(true);
+        if (!_locked && !_hidden) ShowTools(true);
     }
 
     private void Window_MouseLeave(object sender, MouseEventArgs e)
     {
-        if (_isClickThrough || _isDraggingControl)
-            return;
-        SetHoverUiVisible(false);
+        if (_locked || IsMouseCaptured) return;
+        ShowTools(false);
+        UpdateVisibilityState();
     }
 
     private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (_isClickThrough)
-            return;
-        if (e.ClickCount == 2)
-        {
-            RestoreMainRequested?.Invoke();
-            return;
-        }
+        if (_locked || _hidden) return;
+        if (e.ClickCount == 2) { RestoreMainRequested?.Invoke(); return; }
+        _drag = e.GetPosition(this);
+        _browsing = _mode != "Classic" && Lyrics.OnText(e.GetPosition(Lyrics));
+        CaptureMouse();
+    }
 
-        if (e.LeftButton == MouseButtonState.Pressed)
+    private void Window_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (_drag is not { } start || e.LeftButton != MouseButtonState.Pressed) return;
+        var pos = e.GetPosition(this);
+        var delta = pos - start;
+        if (delta.Length < 2) return;
+        if (_browsing)
         {
-            try
-            {
-                DragMove();
-                EmitConfigChanged();
-            }
-            catch { }
+            Lyrics.Browse(_mode == "Vertical" ? delta.X : -delta.Y);
+            _drag = pos;
         }
+        else
+        {
+            Left += delta.X;
+            Top += delta.Y;
+        }
+    }
+
+    private void Window_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_drag == null) return;
+        ReleaseMouseCapture();
+        if (!_browsing) SaveBounds();
+        if (!IsMouseOver) ShowTools(false);
     }
 
     private void Window_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
-        {
-            e.Handled = true;
-            AdjustFontSize(e.Delta > 0 ? 2.0 : -2.0);
-        }
-    }
-
-    private void ImmersiveScrollViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
-    {
-        if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
-            return;
-
-        StopSmoothScroll();
-        _manualScrollUntil = DateTime.UtcNow.AddSeconds(3.5);
-        double next = Math.Clamp(ImmersiveScrollViewer.VerticalOffset - e.Delta * 0.55, 0, ImmersiveScrollViewer.ScrollableHeight);
-        ImmersiveScrollViewer.ScrollToVerticalOffset(next);
-        _currentScrollOffset = next;
-        _targetScrollOffset = next;
+        if (_locked || _hidden) return;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) ChangeFont(Math.Sign(e.Delta) * 2);
+        else Lyrics.Browse(-e.Delta * .55);
         e.Handled = true;
     }
 
-    private void ModeToggleBtn_Click(object sender, RoutedEventArgs e)
+    private void SaveBounds()
     {
-        // 先记住当前模式的窗口宽高
-        if (_isImmersiveMode)
+        _settings.DesktopLyricsLeft = Left;
+        _settings.DesktopLyricsTop = Top;
+        switch (_mode)
         {
-            _immersiveWidth = Width;
-            _immersiveHeight = Height;
+            case "Classic": (_settings.DesktopLyricsWidth, _settings.DesktopLyricsHeight) = (Width, Height); break;
+            case "Vertical": (StyleOptions.VerticalWidth, StyleOptions.VerticalHeight) = (Width, Height); break;
+            default: (_settings.DesktopLyricsImmersiveWidth, _settings.DesktopLyricsImmersiveHeight) = (Width, Height); break;
         }
-        else
+        ConfigChanged?.Invoke();
+    }
+
+    private void Resize_DragDelta(object sender, DragDeltaEventArgs e)
+    {
+        string sides = (string)((Thumb)sender).Tag;
+        if (sides.Contains("Left"))
         {
-            _classicWidth = Width;
-            _classicHeight = Height;
+            double w = Math.Clamp(Width - e.HorizontalChange, MinWidth, MaxWidth);
+            Left += Width - w;
+            Width = w;
         }
-
-        _isImmersiveMode = !_isImmersiveMode;
-        ApplyModeWindowBounds(preserveAnchor: true);
-        ApplyModeVisuals();
-        ApplyFontSizeVisual();
-        EmitConfigChanged();
-
-        if (_isImmersiveMode && _activeIndex >= 0 && _activeIndex < _items.Count)
+        if (sides.Contains("Right")) Width = Math.Clamp(Width + e.HorizontalChange, MinWidth, MaxWidth);
+        if (sides.Contains("Top"))
         {
-            int idx = _activeIndex;
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => ScrollImmersiveToCenter(idx, immediate: true));
+            double h = Math.Clamp(Height - e.VerticalChange, MinHeight, MaxHeight);
+            Top += Height - h;
+            Height = h;
         }
+        if (sides.Contains("Bottom")) Height = Math.Clamp(Height + e.VerticalChange, MinHeight, MaxHeight);
     }
 
-    private void AdjustFontSize(double delta)
+    private void Resize_DragCompleted(object sender, DragCompletedEventArgs e)
     {
-        if (_isImmersiveMode)
-        {
-            double next = Math.Clamp(_immersiveFontSize + delta, 14.0, 40.0);
-            if (Math.Abs(next - _immersiveFontSize) < 0.1) return;
-            _immersiveFontSize = next;
-        }
-        else
-        {
-            double next = Math.Clamp(_classicFontSize + delta, 16.0, 48.0);
-            if (Math.Abs(next - _classicFontSize) < 0.1) return;
-            _classicFontSize = next;
-        }
-
-        ApplyFontSizeVisual();
-        EmitConfigChanged();
-
-        if (_isImmersiveMode && _activeIndex >= 0 && _activeIndex < _items.Count)
-        {
-            int idx = _activeIndex;
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => ScrollImmersiveToCenter(idx, immediate: false));
-        }
+        SaveBounds();
+        if (!IsMouseOver) ShowTools(false);
     }
 
-    private void FontSmallerBtn_Click(object sender, RoutedEventArgs e) => AdjustFontSize(-2.0);
-    private void FontLargerBtn_Click(object sender, RoutedEventArgs e) => AdjustFontSize(2.0);
-
-    private void OpacitySlider_PreviewMouseDown(object sender, MouseButtonEventArgs e) => _isDraggingControl = true;
-    private void OpacitySlider_PreviewMouseUp(object sender, MouseButtonEventArgs e)
+    private void RefreshOptions()
     {
-        _isDraggingControl = false;
-        EmitConfigChanged();
-        if (!IsMouseOver) SetHoverUiVisible(false);
+        ApplySettings(_settings);
+        ConfigChanged?.Invoke();
     }
 
-    private void OpacitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    private void ChangeFont(double delta)
     {
-        if (_suppressSliderCallback || LyricsContentContainer == null || OpacityLabel == null)
-            return;
-        _lyricOpacity = Math.Clamp(e.NewValue, 0.20, 1.0);
-        LyricsContentContainer.Opacity = _lyricOpacity;
-        OpacityLabel.Text = $"{(int)Math.Round(_lyricOpacity * 100)}%";
-        if (!_isDraggingControl)
-            EmitConfigChanged();
+        DesktopLyricOptions.SetFontSize(_settings, DesktopLyricOptions.FontSize(_settings) + delta);
+        RefreshOptions();
     }
 
-    private void PrevBtn_Click(object sender, RoutedEventArgs e) => PrevRequested?.Invoke();
-    private void PlayPauseBtn_Click(object sender, RoutedEventArgs e) => PlayPauseRequested?.Invoke();
-    private void NextBtn_Click(object sender, RoutedEventArgs e) => NextRequested?.Invoke();
-    private void TranslateBtn_Click(object sender, RoutedEventArgs e) => TranslateToggleRequested?.Invoke();
-    private void ClickThroughBtn_Click(object sender, RoutedEventArgs e) => ClickThroughRequested?.Invoke();
-    private void RestoreBtn_Click(object sender, RoutedEventArgs e) => RestoreMainRequested?.Invoke();
-    private void CloseBtn_Click(object sender, RoutedEventArgs e) => HideRequested?.Invoke();
-
-    // ---------- 四边 & 右下角拖拽缩放 ----------
-
-    private void ResizeThumb_DragStarted(object sender, DragStartedEventArgs e) => _isDraggingControl = true;
-
-    private void ResizeThumb_DragCompleted(object sender, DragCompletedEventArgs e)
+    private void ChangeOpacity(double delta)
     {
-        _isDraggingControl = false;
-        EmitConfigChanged();
-        if (!IsMouseOver) SetHoverUiVisible(false);
+        _settings.DesktopLyricsOpacity = Math.Clamp(Math.Round(_settings.DesktopLyricsOpacity + delta, 2), .06, 1);
+        RefreshOptions();
     }
 
-    private void ResizeTopThumb_DragDelta(object sender, DragDeltaEventArgs e)
-    {
-        double minH = _isImmersiveMode ? 180.0 : MinHeight;
-        double maxH = _isImmersiveMode ? MaxHeight : 420.0;
-        double nextH = Math.Clamp(Height - e.VerticalChange, minH, maxH);
-        double actualDelta = Height - nextH;
-        Top += actualDelta;
-        Height = nextH;
-    }
-
-    private void ResizeRightThumb_DragDelta(object sender, DragDeltaEventArgs e)
-    {
-        Width = Math.Clamp(Width + e.HorizontalChange, MinWidth, MaxWidth);
-    }
-
-    private void ResizeLeftThumb_DragDelta(object sender, DragDeltaEventArgs e)
-    {
-        double nextW = Math.Clamp(Width - e.HorizontalChange, MinWidth, MaxWidth);
-        double actualDelta = Width - nextW;
-        Left += actualDelta;
-        Width = nextW;
-    }
-
-    private void ResizeBottomThumb_DragDelta(object sender, DragDeltaEventArgs e)
-    {
-        double minH = _isImmersiveMode ? 180.0 : MinHeight;
-        double maxH = _isImmersiveMode ? MaxHeight : 420.0;
-        Height = Math.Clamp(Height + e.VerticalChange, minH, maxH);
-    }
-
-    private void ResizeCornerThumb_DragDelta(object sender, DragDeltaEventArgs e)
-    {
-        double minH = _isImmersiveMode ? 180.0 : MinHeight;
-        double maxH = _isImmersiveMode ? MaxHeight : 420.0;
-        Width = Math.Clamp(Width + e.HorizontalChange, MinWidth, MaxWidth);
-        Height = Math.Clamp(Height + e.VerticalChange, minH, maxH);
-    }
+    private void Pin_Click(object sender, RoutedEventArgs e) { StyleOptions.Pin = !StyleOptions.Pin; RefreshOptions(); }
+    private void Smaller_Click(object sender, RoutedEventArgs e) => ChangeFont(-1);
+    private void Larger_Click(object sender, RoutedEventArgs e) => ChangeFont(1);
+    private void Dim_Click(object sender, RoutedEventArgs e) => ChangeOpacity(-.1);
+    private void Bright_Click(object sender, RoutedEventArgs e) => ChangeOpacity(.1);
+    private void Prev_Click(object sender, RoutedEventArgs e) => PrevRequested?.Invoke();
+    private void Play_Click(object sender, RoutedEventArgs e) => PlayPauseRequested?.Invoke();
+    private void Next_Click(object sender, RoutedEventArgs e) => NextRequested?.Invoke();
+    private void Lock_Click(object sender, RoutedEventArgs e) => ClickThroughRequested?.Invoke();
+    private void Settings_Click(object sender, RoutedEventArgs e) => SettingsRequested?.Invoke();
+    private void Close_Click(object sender, RoutedEventArgs e) => HideRequested?.Invoke();
 }

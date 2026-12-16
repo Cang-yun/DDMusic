@@ -92,6 +92,8 @@ internal static partial class Program
             Run(nameof(CheckHomeSourceNavigation), CheckHomeSourceNavigation);
             Run(nameof(CheckLyricPicker), CheckLyricPicker);
             Run(nameof(CheckPlaybackSurface), CheckPlaybackSurface);
+            Run(nameof(CheckSettingsCursor), CheckSettingsCursor);
+            Run(nameof(CheckLyricInk), CheckLyricInk);
             Run(nameof(CheckNeutralPalette), CheckNeutralPalette);
             Run(nameof(CheckWindowChrome), CheckWindowChrome);
             Run(nameof(CheckPanelGlass), CheckPanelGlass);

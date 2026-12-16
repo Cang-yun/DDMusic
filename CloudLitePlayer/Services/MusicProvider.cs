@@ -54,7 +54,7 @@ internal static class MediaIdentity
         BitConverter.ToInt64(SHA256.HashData(Encoding.UTF8.GetBytes(provider + "\0" + item))) | long.MinValue;
 }
 
-internal sealed record LyricText(string Lyric, string? Translation = null, string? Source = null);
+internal sealed record LyricText(string Lyric, string? Translation = null, string? Source = null, string? WordLyric = null);
 internal sealed record LyricQuery(string Title, string Artist, double DurationSeconds, string? Version = null);
 internal sealed record LyricCandidate(string Title, string Artist, double DurationSeconds, LyricText Text,
     string Source, string? Version = null);

@@ -63,6 +63,7 @@ internal static partial class Program
         try
         {
             Check(desktop.Title == "咚咚音乐 桌面歌词", "desktop lyrics use the player name");
+            Set(window, "_fgClassBuf", new char[64]);
             Set(window, "_desktopLyricsWindow", desktop);
             Set(window, "_lyrics", new List<LyricLine>());
             var settings = (AppSettings)Get(window, "_settings")!;
@@ -79,6 +80,8 @@ internal static partial class Program
             clickThrough.IsChecked = false;
             clickThrough.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(desktop.IsHitTestVisible && !settings.DesktopLyricsClickThrough, "preferences unlock the overlay while it is open");
+            CheckDesktopRendering(desktop, settings);
+            CheckDesktopOptions(fixture, desktop, settings);
             toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(!desktop.IsVisible && toggle.ToolTip is "开启桌面歌词" && settings.DesktopLyricsOnMinimize == false,
                 "the same button hides the desktop lyrics and clears the enabled state");

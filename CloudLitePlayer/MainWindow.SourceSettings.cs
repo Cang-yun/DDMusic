@@ -35,6 +35,7 @@ public partial class MainWindow
     private void SetSourceSettingsPage(bool showSources, bool fromPreferences = false)
     {
         ActionPopup.IsOpen = false;
+        LeaveDesktopSettings();
         PreferencesScroll.Visibility = showSources ? Visibility.Collapsed : Visibility.Visible;
         SourceSettingsScroll.Visibility = showSources ? Visibility.Visible : Visibility.Collapsed;
         bool showBack = showSources && fromPreferences;

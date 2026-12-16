@@ -1,11 +1,84 @@
 using System.IO;
+using System.Text.Json;
 using CloudLitePlayer.Models;
 using CloudLitePlayer.Services;
 
 internal static class LyricChecks
 {
+    private static void CheckDesktopTiming(Action<bool, string> check)
+    {
+        var kg = CatalogueLyrics.SplitKugouLines("[1200,900]<0,300,0>风<300,600,0>起\n[2600,900]第二行")!;
+        var cached = System.Text.Json.JsonSerializer.Deserialize<LyricText>(System.Text.Json.JsonSerializer.Serialize(kg))!;
+        var lines = LrcParser.Parse(cached.Lyric);
+        foreach (var row in lines) row.Time += TimeSpan.FromMilliseconds(200);
+        var desktop = DesktopWordTiming.Build(lines, cached.WordLyric, 200);
+        check(desktop[0].Words is [{ Start: 0, Duration: 300 }, { Start: 300, Duration: 600 }] &&
+              desktop[0].StartMs == 1400 && desktop[1].Words.Length == 0 &&
+              lines[0].Text == "风起" && lines[0].Time.TotalMilliseconds == 1400,
+            "KRC timing survives caching and manual offsets without changing playback lyrics");
+
+        var kw = CatalogueLyrics.SplitKuwoLines("[kuwo:14]\n[00:01.00]<400,-400>第一<1400,-600>句\n[00:01.00]translation");
+        var main = LrcParser.Parse(kw.Lyric, kw.Translation);
+        var parsed = DesktopWordTiming.Build(main, kw.WordLyric, 0).Single();
+        check(parsed is { Text: "第一句", Translation: "translation" } &&
+              parsed.Words is [{ Index: 0, Length: 2, Start: 0, Duration: 200 }, { Index: 2, Start: 400, Duration: 500 }],
+            "Kuwo LRCX units and translated lines are separated");
+        check(DesktopWordTiming.Build(main, "[00:01.00]<0,200>另一句", 0)[0].Words.Length == 0 &&
+              DesktopWordTiming.Build(main, "[00:01.00]<500,200>第一<10,80>句", 0)[0].Words.Length == 0 &&
+              DesktopWordTiming.Build(main, null, 0)[0].Words.Length == 0,
+            "plain, unrelated and out-of-order timestamps fall back to line highlighting");
+
+        var enhanced = LrcParser.Parse("[00:01.00]<00:01.10>🌙<00:01.40>夜<00:02.00>");
+        var inline = DesktopWordTiming.Build(enhanced, null, 0).Single();
+        check(inline.Text == "🌙夜" && inline.Words is [{ Start: 100, Duration: 300, Length: 2 }, { Start: 400, Duration: 600 }] &&
+              enhanced[0].Text.StartsWith("<00:01.10>"), "desktop reads enhanced LRC without rewriting the input");
+
+        const string front = "[1250,900](1250,350,0)风(1600,550,0)起";
+        const string trailing = "[1250,900]风(1250,350)起(1600,550)";
+        const string mrc = "E2B1C586D06E673B2D68C2747FB2AC2C40EF031E2E07739F3600790ABB840B50" +
+                           "489D3CA8129D4A6F57D740F7A0A6180746C445808C19214290CC7A655F1B520F";
+        const string qrc = "F5261DF0E15252BB9D1A3675E38338DA496364008BE05D9D26C16B163CA47DE0" +
+                           "30FF6397CEDB01524B76CC5D245C2AB2";
+        using (var buffer = new MemoryStream(LyricCodecs.Qrc.Decode(qrc)))
+        using (var zip = new System.IO.Compression.ZLibStream(buffer, System.IO.Compression.CompressionMode.Decompress))
+        using (var reader = new StreamReader(zip))
+            check(reader.ReadToEnd() == trailing && LyricCodecs.DecodeMrc(mrc) == trailing,
+                "binary QRC and MRC fixtures decode to the same timestamped text");
+        foreach (var (format, raw) in new[] { ("YRC", front), ("MRC", trailing), ("QRC", "<Lyric_1 LyricContent=\"" + trailing + "\"/>") })
+        {
+            var track = CatalogueLyrics.SplitAbsoluteLines(raw, format == "YRC", "[00:01.25]Wind")!;
+            var display = LrcParser.Parse(track.Lyric, track.Translation);
+            var timed = DesktopWordTiming.Build(display, track.WordLyric, 0).Single();
+            check(timed.Text == "风起" && timed.Translation == "Wind" && display[0].Text == timed.Text &&
+                timed.StartMs == 1250 && timed.Words is [{ Start: 0, Duration: 350 }, { Start: 350, Duration: 550 }] &&
+                DesktopWordTiming.HasUsableWords(track), format + " normalized timestamps match plain text and translation");
+        }
+        check(!DesktopWordTiming.HasUsableWords(new("[00:01]风起", WordLyric: "[00:01]<0,1000>风起")) &&
+              !DesktopWordTiming.HasUsableWords(new("[00:01]风起", WordLyric: "[00:01]<0,500>另<500,500>外")) &&
+              !DesktopWordTiming.HasUsableWords(new("[00:01]风起", WordLyric: "[00:02]<0,500>风<500,500>起")) &&
+              DesktopWordTiming.HasUsableWords(new("[00:01]<00:01.00>风<00:01.50>起<00:02.00>")),
+            "only usable word timings for the same line and text can win automatic matching");
+        var prior = AppSettingsService.DeserializeSettings("""
+            {"DesktopLyricsOpacity":0.95,"DesktopLyrics":{"NormalColor":"#ECEEF0","ActiveColor":"#91DCD8"}}
+            """);
+        var custom = AppSettingsService.DeserializeSettings("""
+            {"DesktopLyricsOpacity":0.8,"DesktopLyrics":{"NormalColor":"#AABBCC","ActiveColor":"#123456"}}
+            """);
+        check(prior.DesktopLyrics is { NormalColor:"#FFFFFF", ActiveColor:"#ECE6CD", ShadowColor:"#000000", ShadowOpacity: .18 } &&
+              prior.DesktopLyricsOpacity == 1 && custom.DesktopLyrics is { NormalColor:"#AABBCC", ActiveColor:"#123456" } &&
+              custom.DesktopLyricsOpacity == .8, "new desktop palette replaces previous defaults and keeps user colors");
+        var previousFont = AppSettingsService.DeserializeSettings("""{"DesktopLyrics":{"Font":"Microsoft YaHei UI"}}""");
+        var customFont = AppSettingsService.DeserializeSettings("""{"DesktopLyrics":{"Font":"SimSun"}}""");
+        check(prior.DesktopLyrics.FontFamily == "Microsoft YaHei" && previousFont.DesktopLyrics.FontFamily == "Microsoft YaHei" &&
+              customFont.DesktopLyrics.FontFamily == "SimSun", "migrate previous desktop font defaults without resetting custom families");
+        previousFont.DesktopLyrics.FontFamily = "Microsoft YaHei UI";
+        check(AppSettingsService.DeserializeSettings(System.Text.Json.JsonSerializer.Serialize(previousFont))
+              .DesktopLyrics.FontFamily == "Microsoft YaHei UI", "explicit YaHei UI selections on new builds survive a restart");
+    }
+
     internal static async Task RunAsync(string[] args, Action<bool, string> check, CancellationToken ct)
     {
+        CheckDesktopTiming(check);
         using var matcher = new LyricsMatcher();
         var video = new TrackItem
         {
@@ -33,6 +106,27 @@ internal static class LyricChecks
         check(automatic?.Source == "可用源", "a video without native lyrics receives a matching external source");
         var native = new Origin { Value = new("[00:01]原歌词") };
         check((await matcher.FindAsync(video, native, [valid], ct))?.Source == "原音源", "valid track-specific lyrics win");
+        var timedText = new LyricText("[00:01]测试内容", WordLyric: "[00:01]<0,250>测试<250,300>内容");
+        var timedSource = new LyricSource("timed", "逐字源", async (q, _, token) =>
+        {
+            await Task.Delay(20, token);
+            return [new(q.Title, q.Artist, 278.2, new(timedText.Lyric), ""),
+                    new(q.Title, q.Artist, 278.2, timedText, "")];
+        });
+        var selected = await matcher.FindAsync(video, native, [valid, timedSource], ct);
+        check(selected?.Source == "逐字源" && selected.WordLyric != null,
+            "native and fast ordinary matches do not suppress a later word-synced duplicate");
+        check((await matcher.FindAsync(video, null, [valid, timedSource], ct))?.Source == "逐字源",
+            "a precise plain match does not prematurely cancel a timed source");
+        native.Value = timedText;
+        bool searched = false;
+        var unused = new LyricSource("unused", "unused", (_, _, _) => { searched = true; throw new IOException(); });
+        check((await matcher.FindAsync(video, native, [unused], ct))?.Source == native.Name && !searched,
+            "native word timings avoid unnecessary catalogue searches");
+        var wrongVersion = rows[0] with { Text = timedText, Version = "Live" };
+        check(LyricsMatcher.Select(query, [wrongVersion, rows[0]]) == rows[0].Text &&
+              LyricsMatcher.Select(query, [wrongVersion with { Version = null, Artist = "乙" }, rows[0]]) == rows[0].Text,
+            "word timing never overrides performer and recording constraints");
         native.Value = new("[00:00]暂无歌词");
         check((await matcher.FindAsync(video, native, [valid], ct))?.Source == "可用源", "unusable track-specific lyrics fall back to another source");
         var other = rows.Single() with { Artist = "另一歌手" };
@@ -67,8 +161,18 @@ internal static class LyricChecks
         var sources = matcher.Sources(registry);
         check(sources.Count == 6 && sources.Select(s => s.Id).Distinct().Count() == 6, "enabled LX catalogues extend the list without duplicates or link-only sources");
         if (!args.Contains("--lyrics-live")) return;
+        foreach (var (platform, mid, info) in new (string, string, object)[] {
+            ("wy", "1859245776", new { songmid = "1859245776" }),
+            ("tx", "97773", new { songId = 97773 }),
+            ("mg", "6005661HKP2", new { contentId = "600910000008063028" }) })
+        {
+            var item = new TrackItem { ItemId = mid, ProviderData = JsonSerializer.SerializeToElement(new { lxSource = platform, lxMusicInfo = info }) };
+            var lyric = await CatalogueLyrics.GetAsync(item, ct);
+            int count = lyric == null ? 0 : DesktopWordTiming.Build(LrcParser.Parse(lyric.Lyric), lyric.WordLyric, 0).Sum(line => line.Words.Length);
+            check(count > 20 && DesktopWordTiming.HasUsableWords(lyric!), $"LIVE {platform} has {count} synchronized words");
+        }
         var liveResults = await matcher.SearchAsync(query, sources, ct, completed: (source, rows) =>
-            Console.WriteLine($"LIVE {source.Name} · {rows.Count} candidates · {rows.FirstOrDefault()?.Title} · {rows.FirstOrDefault()?.Artist} · {rows.FirstOrDefault()?.DurationSeconds} s"));
+            Console.WriteLine($"LIVE {source.Name} · {rows.Count} candidates · {rows.Count(r => DesktopWordTiming.HasUsableWords(r.Text))} timed · {rows.FirstOrDefault()?.DurationSeconds} s"));
         check(liveResults.Where(r => r.Title == query.Title && r.Artist.Contains(query.Artist) &&
                 LrcParser.Parse(r.Text.Lyric).Count > 15).Select(r => r.Source).Distinct().Count() >= 2,
             "real recording has synchronized alternatives from multiple independent providers");

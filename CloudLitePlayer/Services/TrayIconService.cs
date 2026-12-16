@@ -34,6 +34,8 @@ public sealed class TrayIconService : IDisposable
     private const uint CMD_PLAY_PAUSE = 2;
     private const uint CMD_NEXT = 3;
     private const uint CMD_EXIT = 4;
+    private const uint CMD_DESKTOP_LYRICS = 5;
+    private const uint CMD_LYRIC_LOCK = 6;
 
     private readonly IntPtr _hwnd;
     private readonly Func<bool> _isPlayingProvider;
@@ -48,6 +50,9 @@ public sealed class TrayIconService : IDisposable
     public event Action? PlayPauseRequested;
     public event Action? NextTrackRequested;
     public event Action? ExitRequested;
+    public event Action? ToggleLyricsRequested;
+    public event Action? ToggleLyricLockRequested;
+    public Func<(bool Enabled, bool Locked)>? DesktopLyricsState { get; set; }
 
     public TrayIconService(IntPtr hwnd, Func<bool> isPlayingProvider)
     {
@@ -141,6 +146,14 @@ public sealed class TrayIconService : IDisposable
             AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_PLAY_PAUSE, playing ? "暂停播放" : "继续播放");
             AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_NEXT, "下一首");
             AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
+            if (DesktopLyricsState is { } getState)
+            {
+                var (enabled, locked) = getState();
+                AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_DESKTOP_LYRICS, enabled ? "关闭桌面歌词" : "开启桌面歌词");
+                if (enabled || locked)
+                    AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_LYRIC_LOCK, locked ? "解锁桌面歌词" : "锁定桌面歌词");
+                AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
+            }
             AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_EXIT, $"退出 {AppInfo.Name}");
 
             GetCursorPos(out var pt);
@@ -158,6 +171,12 @@ public sealed class TrayIconService : IDisposable
                     break;
                 case CMD_NEXT:
                     NextTrackRequested?.Invoke();
+                    break;
+                case CMD_DESKTOP_LYRICS:
+                    ToggleLyricsRequested?.Invoke();
+                    break;
+                case CMD_LYRIC_LOCK:
+                    ToggleLyricLockRequested?.Invoke();
                     break;
                 case CMD_EXIT:
                     ExitRequested?.Invoke();

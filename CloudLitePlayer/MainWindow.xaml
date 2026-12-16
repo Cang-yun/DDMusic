@@ -14,10 +14,7 @@
         Background="{StaticResource BgWindowBrush}" Foreground="{DynamicResource ThemeTextPrimary}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
-        TextOptions.TextFormattingMode="Ideal"
-        TextOptions.TextRenderingMode="ClearType"
-        TextOptions.TextHintingMode="Auto"
-        RenderOptions.ClearTypeHint="Enabled"
+        Style="{StaticResource AppTypography}"
         RenderOptions.BitmapScalingMode="Linear"
         StateChanged="Window_StateChanged"
         Activated="Window_Activated"
@@ -393,7 +390,6 @@
                                         </Style>
                                         <Style x:Key="TrackHeaderCategory" TargetType="TextBlock">
                                             <Setter Property="FontSize" Value="12"/>
-                                            <Setter Property="FontWeight" Value="SemiBold"/>
                                             <Setter Property="Foreground" Value="{DynamicResource ThemeButtonText}"/>
                                         </Style>
                                     </Grid.Resources>
@@ -759,7 +755,7 @@
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="6,0,0,0">
                                             <TextBlock x:Name="ArtistLatestDate" Text="—" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"/>
-                                            <TextBlock x:Name="ArtistLatestName" Text="—" FontSize="14" FontWeight="SemiBold"
+                                            <TextBlock x:Name="ArtistLatestName" Text="—" FontSize="14"
                                                        Foreground="{DynamicResource ThemeTextPrimary}" TextWrapping="Wrap" MaxHeight="44"
                                                        TextTrimming="CharacterEllipsis" Margin="0,4,0,4"/>
                                             <TextBlock x:Name="ArtistLatestMeta" Text="—" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}"/>
@@ -799,7 +795,7 @@
                                                                    Style="{StaticResource TrackArtworkStyle}"/>
                                                         </Border>
                                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="6,0,2,0">
-                                                            <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold"
+                                                            <TextBlock Text="{Binding Name}" FontSize="12.5"
                                                                        Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis"/>
                                                             <TextBlock Text="{Binding Album}" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"
                                                                        Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
@@ -840,7 +836,7 @@
                                                         Opacity="0" IsHitTestVisible="False"/>
                                             </Grid>
                                             <StackPanel Margin="2,9,2,0">
-                                                <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold"
+                                                <TextBlock Text="{Binding Name}" FontSize="12.5"
                                                            Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis"/>
                                                 <TextBlock Text="{Binding YearText}" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}" Margin="0,2,0,0"/>
                                             </StackPanel>
@@ -897,7 +893,7 @@
                                                                Stretch="UniformToFill"/>
                                                     </Border>
                                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,6,0">
-                                                        <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold"
+                                                        <TextBlock Text="{Binding Name}" FontSize="14"
                                                                    Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis"/>
                                                         <TextBlock Text="艺人 · 进入主页" FontSize="11.5"
                                                                    Foreground="{DynamicResource ThemeTextSecondary}" Margin="0,2,0,0"/>
@@ -957,7 +953,7 @@
                                     <ColumnDefinition Width="112"/>
                                     <ColumnDefinition Width="62"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="#" FontSize="12" FontFamily="Segoe UI Variable Text, Segoe UI" Foreground="{DynamicResource ThemeTextSecondary}" HorizontalAlignment="Center"/>
+                                <TextBlock Grid.Column="0" Text="#" FontSize="12" Foreground="{DynamicResource ThemeTextSecondary}" HorizontalAlignment="Center"/>
                                 <TextBlock Grid.Column="1" Text="标题" FontSize="12" Foreground="{DynamicResource ThemeTextSecondary}"/>
                                 <TextBlock x:Name="TrackListHeaderArtist" Grid.Column="2" Text="歌手" FontSize="12" Foreground="{DynamicResource ThemeTextSecondary}"/>
                                 <TextBlock x:Name="TrackListHeaderAlbum" Grid.Column="3" Text="专辑" FontSize="12" Foreground="{DynamicResource ThemeTextSecondary}"/>
@@ -1001,7 +997,7 @@
                                                 Style="{StaticResource GhostIconButtonStyle}" Click="RowPlayBtn_Click">
                                             <Grid Width="30" Height="18">
                                                 <!-- Track Index Number (01, 02... uniform tabular font; hidden on row hover or when playing) -->
-                                                <TextBlock Text="{Binding IndexText}" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="12.5"
+                                                <TextBlock Text="{Binding IndexText}" FontSize="12.5"
                                                            Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource ThemeTextSecondary}"
                                                            HorizontalAlignment="Center" VerticalAlignment="Center">
                                                     <TextBlock.Style>
@@ -1294,7 +1290,7 @@
                                                 </Viewbox>
                                             </Button>
                                         </StackPanel>
-                                        <TextBlock Grid.Column="5" Text="{Binding DurationText}" FontFamily="Segoe UI Variable Text, Segoe UI"
+                                        <TextBlock Grid.Column="5" Text="{Binding DurationText}"
                                                    Typography.NumeralAlignment="Tabular" FontSize="12.5" Foreground="{DynamicResource ThemeTextSecondary}"
                                                    HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                     </Grid>
@@ -1416,7 +1412,7 @@
                         </StackPanel>
                     </Grid>
 
-                    <!-- Loading status (Decoupled shadow so text keeps ClearType sharpness) -->
+                    <!-- Loading status with a separate shadow behind the text -->
                     <Grid x:Name="LoadingOverlay" Grid.Row="1" Visibility="Collapsed" IsHitTestVisible="False"
                           HorizontalAlignment="Center" VerticalAlignment="Top" Margin="276,68,16,0"
                           RenderTransformOrigin="0.5,0.5" Opacity="0">
@@ -1432,7 +1428,7 @@
                             </Border.Effect>
                         </Border>
                         <Border Background="{DynamicResource ThemeSurfaceBrush}" BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1"
-                                CornerRadius="{x:Static helpers:UiMetrics.PanelCorners}" Padding="14,7.5" RenderOptions.ClearTypeHint="Enabled">
+                                CornerRadius="{x:Static helpers:UiMetrics.PanelCorners}" Padding="14,7.5">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Grid Width="14" Height="14" Margin="0,0,8,0" VerticalAlignment="Center">
                                     <Ellipse Stroke="{DynamicResource ThemeBorderBrush}" StrokeThickness="2"/>
@@ -1652,7 +1648,7 @@
                                         <Path DockPanel.Dock="Right" Data="M1,1 L4,4 7,1" Margin="6,0,0,0" VerticalAlignment="Center"
                                               Stroke="{DynamicResource ThemeTextSecondary}" StrokeThickness="1.2"/>
                                         <TextBlock x:Name="SearchSourceText" Text="B 站" TextTrimming="CharacterEllipsis" FontSize="11.5"
-                                                   FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                   VerticalAlignment="Center"/>
                                     </DockPanel>
                                 </Button>
                             </Border>
@@ -1770,7 +1766,7 @@
                                             <ColumnDefinition Width="20"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,4,0">
-                                            <TextBlock Text="我的歌单" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                                            <TextBlock Text="我的歌单" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}"/>
                                             <TextBlock x:Name="CreatedCountText" Text="" FontSize="10.5" Foreground="{DynamicResource ThemeTextSecondary}" Opacity="0.72" Margin="5,0.5,0,0"/>
                                         </StackPanel>
                                         <Canvas x:Name="CreatedChevron" Grid.Column="1" Width="10" Height="10"
@@ -1814,7 +1810,7 @@
                                             <ColumnDefinition Width="20"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,4,0">
-                                            <TextBlock Text="本地歌单" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                                            <TextBlock Text="本地歌单" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}"/>
                                             <TextBlock x:Name="FolderCountText" Text="" FontSize="10.5" Foreground="{DynamicResource ThemeTextSecondary}" Opacity="0.72" Margin="5,0.5,0,0"/>
                                         </StackPanel>
                                         <Canvas x:Name="FolderChevron" Grid.Column="1" Width="10" Height="10"
@@ -1852,7 +1848,7 @@
                                             <ColumnDefinition Width="20"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,4,0">
-                                            <TextBlock Text="收藏的专辑" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextSecondary}"/>
+                                            <TextBlock Text="收藏的专辑" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondary}"/>
                                             <TextBlock x:Name="AlbumsCountText" Text="" FontSize="10.5" Foreground="{DynamicResource ThemeTextSecondary}" Opacity="0.72" Margin="5,0.5,0,0"/>
                                         </StackPanel>
                                         <Canvas x:Name="AlbumsChevron" Grid.Column="1" Width="10" Height="10"
@@ -1918,7 +1914,7 @@
                                 <Ellipse Width="12" Height="12" Stroke="{DynamicResource ThemeTextSecondary}" StrokeThickness="1.5" Opacity="0.22"/>
                                 <Path Data="M 6,0.8 A 5.2,5.2 0 0 1 11.2,6" Stroke="{DynamicResource ThemeTrackFillBrush}" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                             </Canvas>
-                            <TextBlock x:Name="SidebarLoadingLabel" Text="正在同步歌单..." FontSize="11" FontWeight="SemiBold"
+                            <TextBlock x:Name="SidebarLoadingLabel" Text="正在同步歌单..." FontSize="11"
                                        Foreground="{DynamicResource ThemeTextSecondary}" VerticalAlignment="Center"/>
                         </StackPanel>
                         <Border Height="2" CornerRadius="0" Background="{DynamicResource ThemeBorderBrush}" Opacity="0.65"
@@ -2006,7 +2002,7 @@
                                 </Grid>
                             </Border>
                         </Button>
-                        <TextBlock x:Name="UserNameText" Grid.Column="1" Text="登录" FontSize="13" FontWeight="SemiBold"
+                        <TextBlock x:Name="UserNameText" Grid.Column="1" Text="登录" FontSize="13"
                                    LineHeight="15.75" LineStackingStrategy="BlockLineHeight"
                                    VerticalAlignment="Center" Margin="2,0,12,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource ThemeTextPrimary}"/>
@@ -2033,7 +2029,6 @@
                 </Border>
                 <Border x:Name="TopPlayerBarBorder" CornerRadius="{x:Static helpers:UiMetrics.PanelCorners}"
                         SizeChanged="FloatingGlass_SizeChanged"
-                        RenderOptions.ClearTypeHint="Enabled"
                         Background="Transparent">
                     <Grid>
                     <Grid x:Name="PlayerBarGlassClipHost" IsHitTestVisible="False">
@@ -2139,7 +2134,7 @@
                                     <TextBlock x:Name="CurrentTimeText" Grid.Column="0" Text="00:00" FontSize="9.5"
                                                Foreground="{DynamicResource ThemeTextSecondary}" VerticalAlignment="Bottom" Margin="0,0,6,1"/>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Center">
-                                        <TextBlock x:Name="MiniTitleText" Text="{x:Static app:AppInfo.Name}" FontSize="12.5" FontWeight="SemiBold"
+                                        <TextBlock x:Name="MiniTitleText" Text="{x:Static app:AppInfo.Name}" FontSize="12.5"
                                                    Foreground="{DynamicResource ThemeTextPrimary}" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                         <ItemsControl x:Name="MiniArtistsControl" HorizontalAlignment="Center">
                                             <ItemsControl.ItemsPanel>
@@ -2232,7 +2227,7 @@
                                                 ValueChanged="VolumeSlider_ValueChanged"/>
                                         <TextBlock x:Name="MiniVolumeBadge" Text="75" Width="22" TextAlignment="Center"
                                                    HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,-13,0,0"
-                                                   FontSize="10" FontWeight="SemiBold"
+                                                   FontSize="10"
                                                    Foreground="{DynamicResource ThemeTextPrimary}"
                                                    Opacity="0" IsHitTestVisible="False">
                                             <TextBlock.RenderTransform>
@@ -2604,7 +2599,7 @@
                                 <TextBlock x:Name="BigCurrentTimeText" Text="0:00" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}" VerticalAlignment="Center"/>
                                 <Viewbox Grid.Column="1" Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Center">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button x:Name="BigQualityBadge" Content="最高可用" FontSize="10" FontWeight="SemiBold" MaxWidth="98" Padding="8,0"
+                                        <Button x:Name="BigQualityBadge" Content="最高可用" FontSize="10" MaxWidth="98" Padding="8,0"
                                                 Style="{StaticResource QualityBadgeButtonStyle}" ToolTip="点击切换播放音质" Click="QualityBtn_Click">
                                             <Button.ContentTemplate>
                                                 <DataTemplate><TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis"/></DataTemplate>
@@ -2618,7 +2613,8 @@
                                         </Button>
                                         <Button x:Name="DesktopLyricsToggleBtn" Content="词" FontSize="12.5" FontWeight="SemiBold"
                                                 Width="24" Margin="5,0,0,0" Padding="0" ToolTip="开启桌面歌词" AutomationProperties.Name="桌面歌词"
-                                                Style="{StaticResource ImmersiveUtilityButtonStyle}" Click="DesktopLyricsToggleBtn_Click"/>
+                                                Style="{StaticResource ImmersiveUtilityButtonStyle}" Click="DesktopLyricsToggleBtn_Click"
+                                                PreviewMouseRightButtonUp="DesktopLyricsToggleBtn_RightClick"/>
                                         <Button x:Name="LyricsActionsBtn" Width="24" Margin="5,0,0,0" Padding="0" Visibility="Collapsed"
                                                 ToolTip="歌词设置" AutomationProperties.Name="歌词设置"
                                                 Style="{StaticResource ImmersiveUtilityButtonStyle}" Click="LyricsActions_Click">
@@ -2698,7 +2694,7 @@
                                             ValueChanged="BigVolumeSlider_ValueChanged"/>
                                     <TextBlock x:Name="BigVolumeBadge" Text="75" Width="26" TextAlignment="Center"
                                                HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,-15,0,0"
-                                               FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource ThemeButtonText}"
+                                               FontSize="10.5" Foreground="{DynamicResource ThemeButtonText}"
                                                Opacity="0" IsHitTestVisible="False">
                                         <TextBlock.RenderTransform>
                                             <TranslateTransform x:Name="BigVolumeBadgeTranslate" X="0"/>
@@ -2728,7 +2724,7 @@
                                 <TranslateTransform x:Name="LyricsScrollTranslate" Y="0"/>
                             </StackPanel.RenderTransform>
                             <Border Height="220"/>
-                            <ItemsControl x:Name="LyricsItemsControl" TextOptions.TextFormattingMode="Ideal">
+                            <ItemsControl x:Name="LyricsItemsControl">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Border x:Name="LyricItemBorder" Margin="0,9" Padding="12,6" CornerRadius="{x:Static helpers:UiMetrics.RowCorners}" Cursor="Hand"
@@ -2899,7 +2895,7 @@
                                 </Border>
                                 <StackPanel VerticalAlignment="Bottom" Margin="26,0,26,16">
                                     <TextBlock x:Name="ArtistBioNameText" Text="歌手" FontSize="28" FontWeight="Bold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                                    <TextBlock x:Name="ArtistBioTagText" Text="艺人" FontSize="12" FontWeight="SemiBold"
+                                    <TextBlock x:Name="ArtistBioTagText" Text="艺人" FontSize="12"
                                                Foreground="{DynamicResource ThemeButtonText}" Margin="0,8,0,0"/>
                                 </StackPanel>
                             </Grid>
@@ -3002,10 +2998,9 @@
                                     <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,0,0,10"/>
 
                                     <Grid Margin="0,0,0,10">
-                                        <TextBlock Text="桌面歌词鼠标穿透" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center"/>
-                                        <CheckBox x:Name="DesktopClickThroughSwitch" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                  AutomationProperties.Name="桌面歌词鼠标穿透" Style="{StaticResource MinimalToggleSwitchStyle}"
-                                                  Click="DesktopClickThroughSwitch_Click"/>
+                                        <TextBlock Text="桌面歌词" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}" VerticalAlignment="Center"/>
+                                        <Button Content="桌面歌词设置" HorizontalAlignment="Right" Padding="12,5" Style="{StaticResource IconButtonStyle}"
+                                                Background="{DynamicResource ThemeSurfaceBrush}" Click="DesktopSettings_Click"/>
                                     </Grid>
                                     <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,0,0,10"/>
 
@@ -3259,9 +3254,37 @@
                             </Border>
                         </StackPanel>
                     </ScrollViewer>
+                        <Grid x:Name="DesktopSettingsPage" Grid.Row="1" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <views:DesktopLyricView x:Name="DesktopPreview" Height="108" Margin="0,0,6,10" IsHitTestVisible="False"/>
+                            <ScrollViewer x:Name="DesktopSettingsScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
+                                <StackPanel>
+                                    <Border Style="{StaticResource SettingsSection}">
+                                        <StackPanel>
+                                            <Grid Height="32">
+                                                <TextBlock Text="开启桌面歌词" FontSize="13" VerticalAlignment="Center"/>
+                                                <CheckBox x:Name="DesktopEnableSwitch" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                          AutomationProperties.Name="开启桌面歌词" Style="{StaticResource MinimalToggleSwitchStyle}"
+                                                          Click="DesktopEnableSwitch_Click"/>
+                                            </Grid>
+                                            <Grid Height="32">
+                                                <TextBlock Text="锁定并穿透鼠标" FontSize="13" VerticalAlignment="Center"/>
+                                                <CheckBox x:Name="DesktopClickThroughSwitch" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                          AutomationProperties.Name="锁定并穿透鼠标" Style="{StaticResource MinimalToggleSwitchStyle}"
+                                                          Click="DesktopClickThroughSwitch_Click"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+                                    <ContentControl x:Name="DesktopOptionsHost"/>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
                     <ScrollViewer x:Name="SourceSettingsScroll" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
                         <StackPanel Margin="0,0,0,4">
-                            <TextBlock Text="导入音源" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextSecondary}" Margin="4,0,0,8"/>
+                            <TextBlock Text="导入音源" FontSize="12" Foreground="{DynamicResource ThemeTextSecondary}" Margin="4,0,0,8"/>
                             <Border Style="{StaticResource SettingsSection}">
                                 <StackPanel>
                                     <TextBlock Text="HTTPS 脚本网址" Foreground="{DynamicResource ThemeTextPrimary}" Margin="0,0,0,7"/>
@@ -3292,7 +3315,7 @@
                                 </StackPanel>
                             </Border>
 
-                            <TextBlock Text="已安装音源" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextSecondary}" Margin="4,0,0,8"/>
+                            <TextBlock Text="已安装音源" FontSize="12" Foreground="{DynamicResource ThemeTextSecondary}" Margin="4,0,0,8"/>
                             <Border Style="{StaticResource SettingsSection}" Padding="6" Margin="0">
                                 <Grid>
                                     <TextBlock x:Name="EmptySourcesText" Text="还没有导入 JS 音源" Foreground="{DynamicResource ThemeTextSecondary}"
@@ -3307,7 +3330,7 @@
                                                         <ColumnDefinition Width="Auto"/>
                                                     </Grid.ColumnDefinitions>
                                                     <StackPanel Margin="4,6,10,6" VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding Plugin.Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"
+                                                        <TextBlock Text="{Binding Plugin.Name}" TextTrimming="CharacterEllipsis"
                                                                    Foreground="{DynamicResource ThemeTextPrimary}"/>
                                                         <TextBlock Text="{Binding Detail}" TextTrimming="CharacterEllipsis" FontSize="11" Margin="0,3,0,0"
                                                                    Foreground="{DynamicResource ThemeTextSecondary}"/>
@@ -3336,7 +3359,7 @@
         <!-- Theme-Aware Live Search Suggest Dropdown Popup -->
         <Popup x:Name="SearchSuggestPopup" PlacementTarget="{Binding ElementName=SearchBarBorder}"
                Placement="Bottom" VerticalOffset="6" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
-            <Grid x:Name="SearchSuggestCard" Width="296" Margin="12,4,12,16">
+            <Grid x:Name="SearchSuggestCard" Style="{StaticResource AppTypography}" Width="296" Margin="12,4,12,16">
                 <Grid.RenderTransform>
                     <TranslateTransform x:Name="SearchSuggestTranslate" Y="0"/>
                 </Grid.RenderTransform>
@@ -3374,7 +3397,7 @@
                                                    Stretch="UniformToFill"/>
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="4,0,0,0">
-                                            <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding Name}" FontSize="13" Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis"/>
                                             <TextBlock Text="艺人" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}"/>
                                         </StackPanel>
                                     </Grid>
@@ -3402,7 +3425,7 @@
                                                    Style="{StaticResource TrackArtworkStyle}"/>
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="4,0,0,0">
-                                            <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding Name}" FontSize="12.5" Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis"/>
                                             <TextBlock Text="{Binding Artists, StringFormat=歌曲 · {0}}" FontSize="11" Foreground="{DynamicResource ThemeTextSecondary}" TextTrimming="CharacterEllipsis"/>
                                         </StackPanel>
                                     </Grid>
@@ -3417,7 +3440,7 @@
 
         <Popup x:Name="ActionPopup" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
                Placement="Bottom" VerticalOffset="4">
-            <Grid x:Name="ActionPopupSurface" Width="228" Margin="10,4,10,14" KeyboardNavigation.TabNavigation="Cycle"
+            <Grid x:Name="ActionPopupSurface" Style="{StaticResource AppTypography}" Width="228" Margin="10,4,10,14" KeyboardNavigation.TabNavigation="Cycle"
                   PreviewKeyDown="ActionPopup_KeyDown">
                 <Border Style="{StaticResource GlassMenuShadow}"/>
                 <views:PanelGlass x:Name="ActionMenuGlass" Margin="1"/>
@@ -3431,12 +3454,12 @@
 
         <!-- Theme-Aware Add-To-Playlist Selector Popup -->
         <Popup x:Name="AddToPlaylistPopup" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade" Placement="Bottom" VerticalOffset="4">
-            <Grid Width="264" Margin="12,4,12,16">
+            <Grid Style="{StaticResource AppTypography}" Width="264" Margin="12,4,12,16">
                 <Border Style="{StaticResource GlassMenuShadow}"/>
                 <views:PanelGlass x:Name="AddToPlaylistGlass" Margin="1"/>
                 <Border Style="{StaticResource GlassPanelFrame}" Padding="6">
                     <StackPanel>
-                        <TextBlock Text="收藏到歌单" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}" Margin="10,6,10,2"/>
+                        <TextBlock Text="收藏到歌单" FontSize="12" Foreground="{DynamicResource ThemeTextPrimary}" Margin="10,6,10,2"/>
                         <TextBlock x:Name="AddToPlaylistSongText" Text="" FontSize="10.5" Foreground="{DynamicResource ThemeTextSecondary}"
                                    TextTrimming="CharacterEllipsis" Margin="10,0,10,6"/>
                         <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="6,0,6,4"/>
@@ -3545,8 +3568,7 @@
                     </Border.Effect>
                 </Border>
                 <Border x:Name="QueuePanel" CornerRadius="{x:Static helpers:UiMetrics.PanelCorners}"
-                        Background="Transparent" BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1"
-                        RenderOptions.ClearTypeHint="Enabled">
+                        Background="Transparent" BorderBrush="{DynamicResource ThemeBorderBrush}" BorderThickness="1">
                     <Grid>
                     <Grid x:Name="QueueGlassClipHost" IsHitTestVisible="False">
                         <Grid.Clip>
@@ -3573,7 +3595,7 @@
                     <Grid Grid.Row="0" Margin="18,16,14,12">
                         <StackPanel Margin="0,0,34,0">
                             <TextBlock Text="待播清单" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource ThemeTextPrimary}"/>
-                            <TextBlock x:Name="QueueSourceText" Text="" FontSize="12" FontWeight="SemiBold"
+                            <TextBlock x:Name="QueueSourceText" Text="" FontSize="12"
                                        Foreground="{DynamicResource ThemeButtonText}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0" Visibility="Collapsed"/>
                             <TextBlock x:Name="QueueCountText" Text="共 0 首歌曲" FontSize="11.5"
                                        Foreground="{DynamicResource ThemeTextSecondary}" Margin="0,2,0,0"/>

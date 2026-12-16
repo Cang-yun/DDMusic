@@ -33,6 +33,7 @@ internal sealed partial class LyricsMatcher : IDisposable
         ct.ThrowIfCancellationRequested();
         var key = (track.ProviderId, track.ItemId);
         if (!force && _misses.TryGetValue(key, out var miss) && miss > DateTimeOffset.UtcNow) return null;
+        LyricText? original = null;
         if (origin != null)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -40,19 +41,30 @@ internal sealed partial class LyricsMatcher : IDisposable
             try
             {
                 var own = await origin.GetLyricsAsync(track, deadline.Token).WaitAsync(deadline.Token);
-                if (own != null && IsUsable(own)) return own with { Source = origin.Name };
+                if (own != null && IsUsable(own))
+                {
+                    original = own with { Source = origin.Name };
+                    if (DesktopWordTiming.HasUsableWords(original)) return original;
+                }
             }
             catch (Exception) when (!ct.IsCancellationRequested) { }
         }
 
         var query = Query(track);
-        if (Normalize(query.Title).Length == 0) return null;
+        if (Normalize(query.Title).Length == 0 || query.DurationSeconds <= 0) return original;
         // Let the player start resolving audio before starting catalogue workers.
         await Task.Yield();
         ct.ThrowIfCancellationRequested();
-        var candidates = await SearchAsync(query, sources, ct, manual: false);
+        if (original != null)
+        {
+            // The current platform was already queried by exact song ID. LRCLIB
+            // supplies line timings only, so neither can improve this fallback.
+            sources = sources.Where(s => s.Id != "lrclib" &&
+                (origin is not ScriptMusicProvider { CataloguePlatform: not null } || s.Id != "provider:" + origin.Id)).ToArray();
+        }
+        var candidates = await SearchAsync(query, sources, ct, manual: false, hasFallback: original != null);
         ct.ThrowIfCancellationRequested();
-        var selected = Select(query, candidates);
+        var selected = Select(query, candidates, original);
         if (selected == null)
         {
             if (_misses.Count > 256) _misses.Clear();
@@ -66,11 +78,11 @@ internal sealed partial class LyricsMatcher : IDisposable
     // Report each source independently so the user can preview results while others load.
     internal async Task<IReadOnlyList<LyricCandidate>> SearchAsync(LyricQuery query,
         IReadOnlyList<LyricSource> sources, CancellationToken ct, bool manual = true,
-        Action<LyricSource, IReadOnlyList<LyricCandidate>>? completed = null)
+        Action<LyricSource, IReadOnlyList<LyricCandidate>>? completed = null, bool hasFallback = false)
     {
         using var slots = new SemaphoreSlim(3);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(TimeSpan.FromSeconds(manual ? 18 : 8));
+        budget.CancelAfter(TimeSpan.FromSeconds(manual ? 18 : hasFallback ? 2.5 : 8));
         async Task<IReadOnlyList<LyricCandidate>> Fetch(LyricSource source)
         {
             IReadOnlyList<LyricCandidate> results = [];
@@ -82,14 +94,18 @@ internal sealed partial class LyricsMatcher : IDisposable
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
                     deadline.CancelAfter(TimeSpan.FromSeconds(manual ? 10 : 5));
                     var found = await source.Search(query, manual, deadline.Token).WaitAsync(deadline.Token);
-                    results = found.Where(row => !string.IsNullOrWhiteSpace(row.Title) && IsUsable(row.Text))
+                    var usable = found.Where(row => !string.IsNullOrWhiteSpace(row.Title) && IsUsable(row.Text))
+                        .Where(row => manual || Matches(query, row));
+                    results = usable
                         .OrderByDescending(row => Relevance(query, row)).ThenBy(row => Distance(query, row))
-                        .DistinctBy(row => row.Text.Lyric).Take(25)
+                        .GroupBy(row => (row.Text.Lyric, Artist: Normalize(row.Artist))).Take(25)
+                        .Select(group => group.Count() == 1 ? group.First() :
+                            group.FirstOrDefault(row => DesktopWordTiming.HasUsableWords(row.Text)) ?? group.First())
                         .Select(row => row with { Source = source.Name, Text = row.Text with { Source = source.Name } }).ToList();
-                    // A precise title, artist, version and duration match is enough. Without
-                    // an artist we must still check the other sources for ambiguous covers.
+                    // A plain result must not cancel a slower word-synced match.
+                    // Unknown singers still need a cross-source ambiguity check.
                     if (!manual && query.Artist.Length > 0 &&
-                        results.Any(row => Matches(query, row) && Distance(query, row) <= 1))
+                        results.Any(row => Distance(query, row) <= 1 && DesktopWordTiming.HasUsableWords(row.Text)))
                         budget.Cancel();
                 }
                 finally { slots.Release(); }
@@ -128,13 +144,13 @@ internal sealed partial class LyricsMatcher : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            attempt.CancelAfter(TimeSpan.FromSeconds(2));
+            attempt.CancelAfter(TimeSpan.FromSeconds(3));
             try
             {
                 var text = await provider.GetLyricsAsync(hit.Track, attempt.Token);
                 if (text == null || !IsUsable(text)) continue;
                 candidates.Add(hit.Row with { Text = text });
-                if (!manual) break;
+                if (!manual && DesktopWordTiming.HasUsableWords(text)) break;
             }
             catch (Exception) when (!ct.IsCancellationRequested) { }
         }
@@ -211,13 +227,14 @@ internal sealed partial class LyricsMatcher : IDisposable
         return string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static LyricText? Select(LyricQuery query, IEnumerable<LyricCandidate> candidates)
+    internal static LyricText? Select(LyricQuery query, IEnumerable<LyricCandidate> candidates, LyricText? original = null)
     {
         var matches = candidates.Where(row => Matches(query, row) && IsUsable(row.Text))
             .OrderBy(row => Distance(query, row)).ToArray();
         if (matches.Length == 0 || (query.Artist.Length == 0 &&
-            matches.Any(row => !SameArtists(row.Artist, matches[0].Artist)))) return null;
-        return matches[0].Text;
+            matches.Any(row => !SameArtists(row.Artist, matches[0].Artist)))) return original;
+        return matches.FirstOrDefault(row => DesktopWordTiming.HasUsableWords(row.Text))?.Text
+            ?? original ?? matches[0].Text;
     }
 
     private static string Normalize(string text) =>

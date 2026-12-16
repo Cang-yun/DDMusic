@@ -53,7 +53,7 @@ Name: "zhcn"; MessagesFile: "compiler:Default.isl"
 [LangOptions]
 LanguageName=简体中文
 LanguageID=$0804
-DialogFontName=Microsoft YaHei UI
+DialogFontName=Microsoft YaHei
 DialogFontSize=9
 
 [Tasks]

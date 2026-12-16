@@ -770,7 +770,7 @@ public partial class MainWindow
     {
         var heading = new TextBlock
         {
-            Text = text, FontSize = 11, FontWeight = FontWeights.SemiBold, Margin = new Thickness(9, 5, 9, 4),
+            Text = text, FontSize = 11, Margin = new Thickness(9, 5, 9, 4),
             TextTrimming = TextTrimming.CharacterEllipsis
         };
         heading.SetResourceReference(TextBlock.ForegroundProperty, "ThemeTextSecondary");

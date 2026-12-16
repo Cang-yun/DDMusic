@@ -30,12 +30,12 @@ internal static partial class CatalogueLyrics
         string platform = data.Str("lxSource");
         string id = info.Str("songmid", track.ItemId);
         if (data.Str("lyric") is { Length: > 0 } provided && LrcParser.Parse(provided).Count > 0)
-            return new(provided, data.Str("translation"));
+            return new(provided, data.Str("translation"), WordLyric: data.Str("lxlyric"));
         string lyricUrl = data.Str("lyricUrl", info.Str("lrcUrl"));
+        if (platform == "mg") return await GetMiguAsync(info, lyricUrl, ct);
         if (SourceHttp.TryUri(lyricUrl, out var uri, allowHttp: true))
         {
-            string direct = DecodeText(await DownloadAsync(new UriBuilder(uri) { Scheme = Uri.UriSchemeHttps, Port = -1 }.Uri.AbsoluteUri,
-                ct, platform == "mg" ? MiguHeaders : null));
+            string direct = DecodeText(await DownloadAsync(new UriBuilder(uri) { Scheme = Uri.UriSchemeHttps, Port = -1 }.Uri.AbsoluteUri, ct));
             if (LrcParser.Parse(direct).Count > 0) return new(direct);
         }
         return platform switch
@@ -43,8 +43,7 @@ internal static partial class CatalogueLyrics
             "kw" when IsId(id) => await GetKuwoAsync(id, ct),
             "kg" when IsId(info.Str("hash")) => await GetKugouAsync(track, info.Str("hash"), ct),
             "wy" when IsId(id) => await GetNeteaseAsync(id, ct),
-            "tx" when IsId(id) => await GetQqAsync(id, ct),
-            "mg" when IsId(info.Str("contentId")) => await GetMiguAsync(info.Str("contentId"), lyricUrl, ct),
+            "tx" when IsId(id) => await GetQqAsync(id, info, ct),
             _ => null
         };
     }
@@ -91,17 +90,26 @@ internal static partial class CatalogueLyrics
         var lyrics = new StringBuilder();
         var translation = new StringBuilder();
         var firstLines = new Dictionary<string, string>();
+        var timed = new StringBuilder();
+        var timing = DesktopWordTiming.KuwoScale(raw);
         foreach (string line in raw.Split('\n'))
         {
             var match = LrcLine().Match(line.Trim());
             if (!match.Success) continue;
-            string text = WordTimes().Replace(WebUtility.HtmlDecode(match.Groups[2].Value), "").Trim();
+            string original = WebUtility.HtmlDecode(match.Groups[2].Value);
+            string text = WordTimes().Replace(original, "").Trim();
             if (text.Length == 0) continue;
             string tag = match.Groups[1].Value;
-            if (firstLines.TryAdd(tag, text)) lyrics.AppendLine(tag + text);
+            if (firstLines.TryAdd(tag, text))
+            {
+                lyrics.AppendLine(tag + text);
+                if (WordTimes().IsMatch(original))
+                    timed.AppendLine(tag + DesktopWordTiming.NormalizeKuwo(original, timing));
+            }
             else if (firstLines[tag] != text) translation.AppendLine(tag + text);
         }
-        return new(lyrics.ToString(), translation.Length > 0 ? translation.ToString() : null);
+        return new(lyrics.ToString(), translation.Length > 0 ? translation.ToString() : null,
+            WordLyric: timed.Length == 0 ? null : timed.ToString());
     }
 
     private static async Task<LyricText?> GetKugouAsync(TrackItem track, string hash, CancellationToken ct)
@@ -121,31 +129,24 @@ internal static partial class CatalogueLyrics
         var bytes = DecodeBase64(content.GetString() ?? "");
         if (!bytes.AsSpan().StartsWith("krc1"u8)) return new(DecodeText(bytes));
         ApplyKey(bytes, 4, KugouKey);
-        string raw = DecodeText(await InflateAsync(bytes, 4, ct));
+        return SplitKugouLines(DecodeText(await InflateAsync(bytes, 4, ct)));
+    }
+
+    internal static LyricText? SplitKugouLines(string raw)
+    {
         var lrc = new StringBuilder();
+        var timed = new StringBuilder();
         foreach (string line in raw.Split('\n'))
         {
             var match = KrcLine().Match(line.Trim());
             if (match.Success && long.TryParse(match.Groups[1].Value, out long ms))
-                lrc.AppendLine(TimeTag(ms) + WordTimes().Replace(match.Groups[2].Value, ""));
+            {
+                var text = match.Groups[2].Value;
+                lrc.AppendLine(TimeTag(ms) + WordTimes().Replace(text, ""));
+                if (WordTimes().IsMatch(text)) timed.AppendLine(TimeTag(ms) + text);
+            }
         }
-        return lrc.Length > 0 ? new(lrc.ToString()) : null;
-    }
-
-    private static async Task<LyricText?> GetNeteaseAsync(string id, CancellationToken ct)
-    {
-        using var doc = await DownloadJsonAsync($"https://music.163.com/api/song/lyric?id={id}&lv=-1&tv=-1", ct,
-            new Dictionary<string, string> { ["Referer"] = "https://music.163.com/" });
-        return doc == null ? null : new(doc.RootElement.Get("lrc").Str("lyric"), doc.RootElement.Get("tlyric").Str("lyric"));
-    }
-
-    private static async Task<LyricText?> GetQqAsync(string id, CancellationToken ct)
-    {
-        using var doc = await DownloadJsonAsync("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?format=json&nobase64=0&songmid=" + id,
-            ct, new Dictionary<string, string> { ["Referer"] = "https://y.qq.com/portal/player.html" });
-        return doc == null ? null : new(
-            WebUtility.HtmlDecode(DecodeText(DecodeBase64(doc.RootElement.Str("lyric")))),
-            WebUtility.HtmlDecode(DecodeText(DecodeBase64(doc.RootElement.Str("trans")))));
+        return lrc.Length > 0 ? new(lrc.ToString(), WordLyric: timed.Length == 0 ? null : timed.ToString()) : null;
     }
 
     // Migu omits duration from search rows. Look up only the shortlisted recording IDs
@@ -172,18 +173,6 @@ internal static partial class CatalogueLyrics
             }
         }
         catch (Exception) when (!ct.IsCancellationRequested) { /* Still allow manual preview. */ }
-    }
-
-    private static async Task<LyricText?> GetMiguAsync(string contentId, string previousUrl, CancellationToken ct)
-    {
-        using var doc = await DownloadJsonAsync(
-            $"https://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do?resourceType=2&resourceId={contentId}",
-            ct, MiguHeaders);
-        var resource = doc?.RootElement.Get("resource").Rows().FirstOrDefault() ?? default;
-        string url = resource.Str("lrcUrl");
-        if (url == previousUrl || !SourceHttp.TryUri(url, out var uri, allowHttp: true)) return null;
-        string lrc = DecodeText(await DownloadAsync(new UriBuilder(uri) { Scheme = Uri.UriSchemeHttps, Port = -1 }.Uri.AbsoluteUri, ct, MiguHeaders));
-        return lrc.Length > 0 ? new(lrc) : null;
     }
 
     private static string TimeTag(long ms) => FormattableString.Invariant($"[{ms / 60000:00}:{ms / 1000 % 60:00}.{ms % 1000:000}]");
@@ -219,13 +208,13 @@ internal static partial class CatalogueLyrics
         catch (DecoderFallbackException) { return CodePagesEncodingProvider.Instance.GetEncoding("GB18030")!.GetString(bytes); }
     }
 
-    private static async Task<JsonDocument?> DownloadJsonAsync(string url, CancellationToken ct, IReadOnlyDictionary<string, string>? headers = null)
+    private static async Task<JsonDocument?> DownloadJsonAsync(string url, CancellationToken ct, IReadOnlyDictionary<string, string>? headers = null, string? body = null)
     {
-        string text = DecodeText(await DownloadAsync(url, ct, headers)).Trim();
+        string text = DecodeText(await DownloadAsync(url, ct, headers, body)).Trim();
         return text.StartsWith('{') ? JsonDocument.Parse(text) : null;
     }
 
-    private static async Task<byte[]> DownloadAsync(string url, CancellationToken ct, IReadOnlyDictionary<string, string>? headers = null)
+    private static async Task<byte[]> DownloadAsync(string url, CancellationToken ct, IReadOnlyDictionary<string, string>? headers = null, string? body = null)
     {
         for (int attempt = 0; attempt < 2; attempt++)
         {
@@ -233,7 +222,8 @@ internal static partial class CatalogueLyrics
             deadline.CancelAfter(TimeSpan.FromSeconds(5));
             try
             {
-                using var response = await SourceHttp.SendAsync(Client, url, deadline.Token, headers: headers);
+                using var response = await SourceHttp.SendAsync(Client, url, deadline.Token,
+                    method: body == null ? "GET" : "POST", body: body, headers: headers);
                 return response.IsSuccessStatusCode ? await SourceHttp.ReadBytesAsync(response.Content, MaxLyricBytes, deadline.Token) : [];
             }
             catch (Exception error) when (!ct.IsCancellationRequested && error is HttpRequestException or IOException or OperationCanceledException)

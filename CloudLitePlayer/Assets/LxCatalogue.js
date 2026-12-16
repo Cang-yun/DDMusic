@@ -117,7 +117,8 @@ function miguTrack(row) {
         album: album.name || row.albumName, duration: row.duration, cover: images[0]?.img, hdCover: images.at(-1)?.img,
         types: qualities(['flac24bit', formats.has('ZQ24')], ['flac', formats.has('SQ')],
             ['320k', formats.has('HQ')], ['128k', formats.has('PQ')]),
-        extra: { copyrightId: row.copyrightId, contentId: row.contentId, albumId: album.id, lrcUrl: row.lyricUrl }
+        extra: { copyrightId: row.copyrightId, contentId: row.contentId, albumId: album.id,
+            lrcUrl: row.lyricUrl || row.lrcUrl, mrcUrl: row.mrcUrl || row.mrcurl, trcUrl: row.trcUrl || row.trcurl }
     });
 }
 
@@ -234,8 +235,7 @@ function miguChartTrack(row) {
         duration, imgItems: row.albumImgs, lyricUrl: row.lrcUrl,
         newRateFormats: (row.newRateFormats || row.rateFormats || [])
             .map(format => ({ ...format, formatType: format.formatType === 'ZQ' ? 'ZQ24' : format.formatType })) });
-    if (track) Object.assign(track.data.lxMusicInfo, { songmid: String(row.songId),
-        lrcUrl: row.lrcUrl, mrcUrl: row.mrcUrl, trcUrl: row.trcUrl });
+    if (track) track.data.lxMusicInfo.songmid = String(row.songId);
     return track;
 }
 

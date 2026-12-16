@@ -497,6 +497,8 @@ internal sealed class ScriptMusicProvider(ScriptRegistry registry, ScriptPlugin 
     private static LyricText? ReadLyric(JsonElement value)
     {
         var text = value.ValueKind == JsonValueKind.String ? value.GetString() : value.Str("lyric");
-        return text is { Length: > 0 and <= 128000 } ? new(text, value.Str("translation", value.Str("tlyric"))) : null;
+        string words = value.Str("lxlyric");
+        return text is { Length: > 0 and <= 128000 } ? new(text, value.Str("translation", value.Str("tlyric")),
+            WordLyric: words.Length is > 0 and <= 256000 ? words : null) : null;
     }
 }

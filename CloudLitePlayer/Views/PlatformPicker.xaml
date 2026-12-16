@@ -49,7 +49,7 @@
     <StackPanel>
         <DockPanel Margin="0,0,0,10">
             <TextBlock x:Name="SelectedCount" DockPanel.Dock="Right" Margin="12,0,0,0"/>
-            <TextBlock x:Name="SourceName" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="SourceName" TextTrimming="CharacterEllipsis"/>
         </DockPanel>
         <Border Background="{DynamicResource ThemeSettingsCardBrush}" Padding="4" CornerRadius="{x:Static helpers:UiMetrics.SectionCorners}">
             <ScrollViewer MaxHeight="228" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">

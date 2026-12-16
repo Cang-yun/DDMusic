@@ -116,7 +116,7 @@
                                         </Border>
                                     </Grid>
                                 </Border>
-                                <TextBlock Text="{Binding Track.Name}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                <TextBlock Text="{Binding Track.Name}" FontSize="16" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
                                            MaxHeight="44" LineHeight="22" LineStackingStrategy="BlockLineHeight" Margin="{Binding Layout.TitleGap}"/>
                                 <TextBlock Text="{Binding Track.Artists}" Foreground="{DynamicResource ThemeTextSecondary}" FontSize="14" TextTrimming="CharacterEllipsis"
                                            LineHeight="20" LineStackingStrategy="BlockLineHeight" Margin="{Binding Layout.ArtistGap}"/>

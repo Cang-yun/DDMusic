@@ -50,15 +50,16 @@ public class AppSettings
     public string? ActiveLxResolverId { get; set; }
     public bool ShowLyricsTranslation { get; set; } = true;
 
-    // 桌面顶层歌词设置（特调版默认最小化自动开启；标准版默认关闭）
+    // 桌面歌词独立保存显示选项；沿用旧键以保留已有窗口位置和锁定状态。
     public bool? DesktopLyricsOnMinimize { get; set; }
     // 鼠标穿透模式（开启后悬停不显示任何按钮/背板，鼠标直接穿透点击底层应用）
     public bool DesktopLyricsClickThrough { get; set; } = false;
-    // "Immersive"（歌词页滚动多行模式）或 "Classic"（传统单行模式）
+    // Immersive / Classic / Vertical
+    public DesktopLyricOptions DesktopLyrics { get; set; } = new();
     public string DesktopLyricsStyle { get; set; } = "Immersive";
     public double DesktopLyricsFontSize { get; set; } = 26.0;
-    public double DesktopLyricsImmersiveFontSize { get; set; } = 22.0;
-    public double DesktopLyricsOpacity { get; set; } = 0.92;
+    public double DesktopLyricsImmersiveFontSize { get; set; } = 24.0;
+    public double DesktopLyricsOpacity { get; set; } = 1;
     public double DesktopLyricsWidth { get; set; } = 740.0;
     public double DesktopLyricsHeight { get; set; } = 152.0;
     public double DesktopLyricsImmersiveWidth { get; set; } = 460.0;
@@ -158,11 +159,27 @@ public static class AppSettingsService
             if (File.Exists(SettingsPath))
             {
                 var json = File.ReadAllText(SettingsPath);
-                return JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+                return DeserializeSettings(json);
             }
         }
         catch { }
         return new AppSettings();
+    }
+
+    internal static AppSettings DeserializeSettings(string json)
+    {
+        var settings = JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+        settings.DesktopLyrics ??= new();
+        // Only migrate untouched defaults from before the shadow editor was introduced.
+        if (!json.Contains("\"ShadowColor\"", StringComparison.Ordinal) &&
+            settings.DesktopLyrics is { NormalColor: "#ECEEF0" or DesktopLyricOptions.DefaultText,
+                                        ActiveColor: "#91DCD8" or DesktopLyricOptions.DefaultHighlight })
+        {
+            settings.DesktopLyrics.NormalColor = DesktopLyricOptions.DefaultText;
+            settings.DesktopLyrics.ActiveColor = DesktopLyricOptions.DefaultHighlight;
+            if (settings.DesktopLyricsOpacity == .95) settings.DesktopLyricsOpacity = 1;
+        }
+        return settings;
     }
 
     private static readonly object _saveLock = new();

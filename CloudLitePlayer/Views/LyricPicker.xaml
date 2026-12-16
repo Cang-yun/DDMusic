@@ -15,7 +15,6 @@
         </Style>
         <Style x:Key="FieldLabel" TargetType="TextBlock">
             <Setter Property="Margin" Value="12,0,0,0"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
         <Style x:Key="Tab" TargetType="ListBoxItem">
@@ -92,7 +91,7 @@
                                 <Grid MouseLeftButtonDown="Result_MouseDown" Background="Transparent">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                     <StackPanel>
-                                        <TextBlock Text="{Binding Candidate.Title}" FontSize="14" FontWeight="SemiBold"
+                                        <TextBlock Text="{Binding Candidate.Title}" FontSize="14"
                                                    TextTrimming="CharacterEllipsis" ToolTip="{Binding Candidate.Title}"/>
                                         <TextBlock Text="{Binding Subtitle}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Subtitle}"/>
                                     </StackPanel>
