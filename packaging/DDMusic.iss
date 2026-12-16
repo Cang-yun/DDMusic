@@ -141,3 +141,17 @@ UninstalledAll=%1 已卸载。用户数据已保留。
 UninstalledMost=%1 已卸载。部分文件仍在使用，用户数据已保留。
 ShutdownBlockReasonInstallingApp=正在安装 %1。
 ShutdownBlockReasonUninstallingApp=正在卸载 %1。
+
+[Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Updates: String;
+begin
+  { Even older update helpers restart the player without command-line arguments. }
+  if (CurStep = ssPostInstall) and WizardSilent then
+  begin
+    Updates := ExpandConstant('{app}\Data\Updates');
+    if CompareText(ExtractFileDir(ExpandConstant('{src}')), Updates) = 0 then
+      SaveStringToFile(Updates + '\restart.flag', '{#AppVersion}', False);
+  end;
+end;

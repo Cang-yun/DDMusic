@@ -1984,10 +1984,10 @@
                     <Grid x:Name="SidebarUserCard" Grid.Row="6" Height="54" Background="Transparent"
                           Cursor="Hand" MouseLeftButtonUp="UserCard_Click">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="52"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <Button x:Name="AvatarButton" Grid.Column="0" Width="52" Height="54" Margin="10,0,0,0"
+                        <Button x:Name="AvatarButton" Grid.Column="0" Width="52" Height="54"
                                 Style="{StaticResource GhostIconButtonStyle}" ToolTip="{Binding Text, ElementName=UserNameText}" Click="AvatarButton_Click">
                             <Border x:Name="AvatarBorder" Width="30" Height="30" CornerRadius="{x:Static helpers:UiMetrics.ArtworkCorners}" Background="Transparent"
                                     HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -2008,7 +2008,7 @@
                         </Button>
                         <TextBlock x:Name="UserNameText" Grid.Column="1" Text="登录" FontSize="13" FontWeight="SemiBold"
                                    LineHeight="15.75" LineStackingStrategy="BlockLineHeight"
-                                   VerticalAlignment="Center" Margin="0,0,12,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Center" Margin="2,0,12,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource ThemeTextPrimary}"/>
                     </Grid>
                 </Grid>
@@ -2074,7 +2074,8 @@
                         </Grid.ColumnDefinitions>
 
                         <!-- Left: Minimalist Apple Music Transport Controls -->
-                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center"
+                                    UseLayoutRounding="False" SnapsToDevicePixels="False">
                             <Button x:Name="PlayModeBtn" Width="30" Height="30"
                                     ToolTip="顺序播放" Style="{StaticResource GhostIconButtonStyle}" Click="PlayModeBtn_Click">
                                 <Viewbox Width="13.5" Height="13.5">
@@ -2213,7 +2214,8 @@
                         </Grid>
 
                         <!-- Right: Volume + Lyrics + Play Queue -->
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                                    UseLayoutRounding="False" SnapsToDevicePixels="False">
                             <Border x:Name="MiniVolumeArea" Background="Transparent" Padding="4,10,4,10"
                                     MouseEnter="VolumeArea_MouseEnter" MouseLeave="VolumeArea_MouseLeave"
                                     PreviewMouseWheel="VolumeArea_PreviewMouseWheel">

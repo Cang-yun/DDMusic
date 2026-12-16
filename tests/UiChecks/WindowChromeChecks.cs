@@ -37,6 +37,8 @@ internal static partial class Program
             Check(name.Text == expectedName &&
                   login.Content.Equals(profile.IsLoggedIn ? "退出登录" : "扫码登录"),
                 "account shows the nickname or sign-in label with the corresponding settings action");
+            Check(avatar.TranslatePoint(new Point(avatar.ActualWidth / 2, 0), row).X == 26 &&
+                  name.TranslatePoint(new Point(), row).X == 54, "account retains its original sidebar insets");
             double Center(FrameworkElement item) => item.TranslatePoint(new Point(0, item.ActualHeight / 2), row).Y;
             if (!profile.IsLoggedIn)
                 Check(Math.Abs(Center(name) - Center(window.AvatarPlaceholder)) < 0.5,

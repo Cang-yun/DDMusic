@@ -57,8 +57,9 @@ $restart = Join-Path $app "restarted"
 for ($i = 0; $i -lt 150 -and !(Test-Path -LiteralPath $restart); $i++) { Start-Sleep -Milliseconds 200 }
 if ([IO.File]::ReadAllText((Join-Path $app "verified")) -ne $version -or
     [IO.File]::ReadAllText($restart) -ne $version -or
+    [IO.File]::ReadAllText((Join-Path $app "Data\Updates\restart.flag")) -ne "$version.0" -or
     [IO.File]::ReadAllText($probe) -ne "playlist and settings" -or
     (Get-ChildItem -LiteralPath (Join-Path $app "Data\Updates") -Recurse -Filter "DDMusic-Setup-win-x64.exe*")) {
     throw "Unexpected restart version, changed Data or failed cleanup"
 }
-Write-Output "PASS tampered package, cancellation, verified handoff, silent install, restart and Data retention"
+Write-Output "PASS tampered package, cancellation, verified handoff, silent install, restart, foreground signal and Data retention"

@@ -75,6 +75,11 @@ public partial class App : Application
         Window startWindow = isInstallerMode ? new InstallerWindow() : new MainWindow();
         MainWindow = startWindow;
         startWindow.Show();
+        if (startWindow is MainWindow player && UpdateService.ConsumeRestartFlag())
+        {
+            // Wait for the initial Windows show state before restoring the updated player.
+            Dispatcher.InvokeAsync(player.RestoreFromTray, DispatcherPriority.Loaded);
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)

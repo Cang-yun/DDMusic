@@ -3579,7 +3579,7 @@ public partial class MainWindow : Window
         UpdateLowPowerBackgroundState();
     }
 
-    private void RestoreFromTray()
+    internal void RestoreFromTray()
     {
         _isHiddenToTray = false;
         Show();

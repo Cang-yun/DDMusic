@@ -147,6 +147,23 @@ internal sealed class UpdateService(HttpClient client)
         }
     }
 
+    internal static bool ConsumeRestartFlag() => IsInstalled && ConsumeRestartFlag(Updates);
+
+    internal static bool ConsumeRestartFlag(string updates)
+    {
+        var flag = new FileInfo(Path.Combine(updates, "restart.flag"));
+        try
+        {
+            if (!flag.Exists) return false;
+            bool current = flag.Length <= 64 && flag.LastWriteTimeUtc >= DateTime.UtcNow.AddMinutes(-5) &&
+                Version.TryParse(File.ReadAllText(flag.FullName), out var version) &&
+                version == typeof(AppInfo).Assembly.GetName().Version;
+            flag.Delete();
+            return current;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     internal static void CleanPreviousStages()
     {
         try

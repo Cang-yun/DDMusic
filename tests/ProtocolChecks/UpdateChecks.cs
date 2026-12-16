@@ -89,6 +89,16 @@ internal static class UpdateChecks
         string stage = Directory.CreateTempSubdirectory("DDMusic-Update-").FullName;
         try
         {
+            var flag = Path.Combine(stage, "restart.flag");
+            File.WriteAllText(flag, typeof(AppInfo).Assembly.GetName().Version!.ToString());
+            check(UpdateService.ConsumeRestartFlag(stage) && !UpdateService.ConsumeRestartFlag(stage),
+                "a successful update brings the window forward only once");
+            File.WriteAllText(flag, NewVersion.ToString());
+            check(!UpdateService.ConsumeRestartFlag(stage) && !File.Exists(flag), "ignore another version's restart");
+            File.WriteAllText(flag, typeof(AppInfo).Assembly.GetName().Version!.ToString());
+            File.SetLastWriteTimeUtc(flag, DateTime.UtcNow.AddHours(-1));
+            check(!UpdateService.ConsumeRestartFlag(stage) && !File.Exists(flag), "ignore stale restart flags");
+
             try { await service.DownloadAsync(candidate with { Version = old }, stage, new Progress<int>(), ct); throw new Exception("Downgrade accepted"); }
             catch (InvalidDataException) { }
             check(!feed.RequestedSetup, "reject downgrades before downloading");

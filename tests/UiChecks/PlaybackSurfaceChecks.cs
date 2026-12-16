@@ -112,6 +112,18 @@ internal static partial class Program
         Check(home.Content is Canvas { Width: 14, Height: 14 } icon &&
               icon.Children[0] is System.Windows.Shapes.Path { StrokeThickness: 1.4 },
             "the Home glyph matches the immersive window controls");
+        LayoutPreview(window.RootGrid, 1160, 740);
+        var bar = window.TopPlayerBarHost;
+        var miniButtons = ((StackPanel)window.PlayModeBtn.Parent).Children.OfType<Button>()
+            .Concat([window.MuteBtn, window.MiniLikeBtn, window.QueueBtn]);
+        foreach (var button in miniButtons)
+        {
+            var glyph = (System.Windows.Shapes.Path)((Viewbox)button.Content).Child;
+            var bounds = glyph.RenderedGeometry.Bounds;
+            var center = glyph.TranslatePoint(new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2), bar);
+            Check(!bounds.IsEmpty && Math.Abs(center.Y - bar.ActualHeight / 2) < 0.1,
+                $"{button.Name} {button.ToolTip} is centered on the mini player axis");
+        }
         var transport = ((Grid)window.BigPlayModeBtn.Parent).Children.OfType<StackPanel>().Single();
         var controls = transport.Children.OfType<Button>().ToArray();
         window.ImmersiveLyricsLayer.Visibility = Visibility.Visible;
