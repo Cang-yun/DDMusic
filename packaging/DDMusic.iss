@@ -1,8 +1,11 @@
 ﻿#ifndef Payload
-  #error Supply /DPayload=... with the self-contained WindowsPortable publish directory
+  #error Supply /DPayload=... with the self-contained WindowsSetup publish directory
 #endif
-#if !FileExists(Payload + "\portable.flag")
-  #error The installation requires portable.flag for app-local storage
+#if !FileExists(Payload + "\installed.flag")
+  #error The installation requires installed.flag for app-local storage
+#endif
+#if !FileExists(Payload + "\DDMusic.Update.exe")
+  #error The installation requires DDMusic.Update.exe
 #endif
 #define PlayerName "咚咚音乐"
 #define PlayerExe PlayerName + ".exe"
@@ -27,7 +30,11 @@ WizardStyle=modern
 SetupIconFile=..\CloudLitePlayer\Assets\app.ico
 UninstallDisplayIcon={app}\{#PlayerExe}
 UninstallDisplayName={#PlayerName}
+#ifdef IsolatedTest
+AppMutex=Local\DDMusic_Update_IsolatedTest
+#else
 AppMutex=Local\DDMusic_SingleInstance_Mutex_v1
+#endif
 CloseApplications=no
 RestartApplications=no
 OutputDir=..\artifacts

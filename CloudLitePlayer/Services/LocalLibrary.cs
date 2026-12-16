@@ -113,12 +113,14 @@ internal sealed partial class LocalLibrary : IDisposable
     public long Create(string name)
     {
         long id = 0;
-        Database.RunInTransaction(() =>
-        {
-            Database.Execute("INSERT INTO playlist (name) VALUES (?)", name.Trim());
-            id = Database.ExecuteScalar<long>("SELECT last_insert_rowid()");
-        });
+        Database.RunInTransaction(() => id = InsertPlaylist(name));
         return id;
+    }
+
+    private long InsertPlaylist(string name)
+    {
+        Database.Execute("INSERT INTO playlist (name) VALUES (?)", name.Trim());
+        return Database.ExecuteScalar<long>("SELECT last_insert_rowid()");
     }
 
     public void Rename(long id, string name)
@@ -139,6 +141,32 @@ internal sealed partial class LocalLibrary : IDisposable
         INSERT OR IGNORE INTO playlist_track(playlist_id,provider,item,track,position)
         SELECT ?,?,?,?,COALESCE(MAX(position),0)+1 FROM playlist_track WHERE playlist_id=?
         """, id, track.ProviderId, track.ItemId, JsonSerializer.Serialize(track), id) != 0;
+
+    internal (long Id, List<TrackItem> Added) AddTracks(long? existingId, string name, IReadOnlyList<TrackItem> songs)
+    {
+        var id = existingId ?? 0;
+        var added = new List<TrackItem>();
+        Database.RunInTransaction(() =>
+        {
+            if (existingId == null) id = InsertPlaylist(name);
+            // A previous album import may already have resolved the same track on another platform.
+            var known = songs.Any(t => t.ProviderId == SongIdentity.Pending)
+                ? Tracks(id).ToLookup(t => SongIdentity.Title(t.Name)) : null;
+            long position = Database.ExecuteScalar<long>(
+                "SELECT COALESCE(MAX(position),0) FROM playlist_track WHERE playlist_id=?", id);
+            foreach (var track in songs)
+            {
+                if (track.ProviderId == SongIdentity.Pending && known![SongIdentity.Title(track.Name)]
+                    .Any(t => SongIdentity.Match(track, t) >= 95)) continue;
+                if (Database.Execute("""
+                    INSERT OR IGNORE INTO playlist_track(playlist_id,provider,item,track,position)
+                    VALUES(?,?,?,?,?)
+                    """, id, track.ProviderId, track.ItemId, JsonSerializer.Serialize(track), ++position) != 0)
+                    added.Add(track);
+            }
+        });
+        return (id, added);
+    }
 
     public void Remove(long id, TrackItem track) => Database.Execute(
         "DELETE FROM playlist_track WHERE playlist_id=? AND provider=? AND item=?", id, track.ProviderId, track.ItemId);

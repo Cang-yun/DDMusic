@@ -56,7 +56,7 @@ internal static partial class Program
     // Exercise a native desktop overlay only in a fresh staging directory, never against a user's settings.
     private static void CheckDesktopLyricsWindow(WindowFixture fixture)
     {
-        Check(MediaIdentity.IsPortable && AppContext.BaseDirectory.StartsWith(Path.Combine(Path.GetTempPath(), "DDMusic-"),
+        Check(MediaIdentity.IsInstalled && AppContext.BaseDirectory.StartsWith(Path.Combine(Path.GetTempPath(), "DDMusic-"),
                   StringComparison.OrdinalIgnoreCase) && !Directory.Exists(MediaIdentity.DataDirectory), "isolated desktop lyric settings");
         var window = fixture.Window;
         var desktop = new DesktopLyricsWindow { Opacity = 0, ShowActivated = false };

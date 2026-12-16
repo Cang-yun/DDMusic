@@ -10,6 +10,8 @@ using CloudLitePlayer.Models;
 
 namespace CloudLitePlayer.Services;
 
+internal sealed record BilibiliCollection(string Key, string Title, string Uploader, string CoverUrl, List<TrackItem> Tracks);
+
 internal sealed partial class BilibiliApiClient : IMusicProvider, IDisposable
 {
     private const string Website = "https://www.bilibili.com/";
@@ -53,19 +55,74 @@ internal sealed partial class BilibiliApiClient : IMusicProvider, IDisposable
             ("keyword", query), ("page", page.ToString(CultureInfo.InvariantCulture)), ("search_type", "video"));
         var tracks = data.Get("result").Rows().Select(row => MapTrack(row)).OfType<TrackItem>()
             .DistinctBy(row => row.ItemId).ToList();
-        return new(tracks, tracks.Count > 0 && page < data.Int("numPages"));
+        int pages = (int)Math.Clamp(data.Int("numPages"), 0, 999999);
+        return new(tracks, tracks.Count > 0 && page < pages, TotalPages: pages);
     }
 
-    public async Task<List<TrackItem>> GetPartsAsync(string videoId, CancellationToken ct)
+    private Task<JsonElement> GetVideoAsync(string videoId, CancellationToken ct)
     {
         if (!VideoId().IsMatch(videoId)) throw new InvalidDataException("B 站视频编号无效");
         var parameter = videoId.StartsWith("av", StringComparison.OrdinalIgnoreCase)
             ? ("aid", videoId[2..]) : ("bvid", "BV" + videoId[2..]);
-        var video = await GetApiAsync("/x/web-interface/view", ct, parameter);
+        return GetApiAsync("/x/web-interface/view", ct, parameter);
+    }
+
+    public async Task<List<TrackItem>> GetPartsAsync(string videoId, CancellationToken ct) =>
+        ReadParts(await GetVideoAsync(videoId, ct));
+
+    private static List<TrackItem> ReadParts(JsonElement video)
+    {
         var pages = video.Get("pages").Rows().ToArray();
         return (pages.Length > 0
             ? pages.Select(part => MapTrack(video, part, pages.Length > 1))
             : [MapTrack(video)]).OfType<TrackItem>().ToList();
+    }
+
+    public async Task<BilibiliCollection> GetCollectionAsync(string videoId, bool partsOnly, CancellationToken ct)
+    {
+        var video = await GetVideoAsync(videoId, ct);
+        ct.ThrowIfCancellationRequested();
+        return ReadCollection(video, partsOnly);
+    }
+
+    internal static BilibiliCollection ReadCollection(JsonElement video, bool partsOnly = false)
+    {
+        string owner = video.Get("owner").Str("name");
+        var season = video.Get("ugc_season");
+        if (partsOnly || season.Int("id") == 0)
+        {
+            var parts = ReadParts(video);
+            if (parts.Count == 0) throw new InvalidDataException("这个视频暂无可用分 P");
+            if (!partsOnly && parts.Count < 2) throw new InvalidDataException("这个视频未收录在合集中");
+            return new("parts_" + video.Str("bvid"), video.Str("title"), owner, parts[0].CoverUrl, parts);
+        }
+
+        string title = season.Str("title", "B 站合集");
+        var tracks = new List<TrackItem>();
+        var seen = new HashSet<string>();
+        // The sections and their episodes are already in the uploader's order.
+        foreach (var episode in season.Get("sections").Rows().SelectMany(section => section.Get("episodes").Rows()))
+        {
+            var arc = episode.Get("arc");
+            string bv = episode.Str("bvid", arc.Str("bvid"));
+            var pages = episode.Get("pages").Rows().ToArray();
+            if (pages.Length == 0) pages = [episode.Get("page")];
+            foreach (var page in pages)
+            {
+                var song = MapTrack(arc, page, pages.Length > 1, bv);
+                if (song == null || !seen.Add(song.ItemId)) continue;
+                string name = episode.Str("title", song.OriginalTitle);
+                if (string.IsNullOrWhiteSpace(name)) name = bv;
+                song.Name = pages.Length > 1 ? page.Str("part", name) : name;
+                if (song.OriginalTitle.Length == 0) song.OriginalTitle = name;
+                song.Artists = song.Uploader = arc.Get("author").Str("name", arc.Get("owner").Str("name", owner));
+                if (song.BilibiliCid == 0 && pages.Length == 1) song.BilibiliCid = episode.Int("cid");
+                song.Album = title;
+                tracks.Add(song);
+            }
+        }
+        if (tracks.Count == 0) throw new InvalidDataException("这个合集暂无可用视频");
+        return new("season_" + season.Int("id"), title, owner, NormalizeUrl(season.Str("cover")) ?? tracks[0].CoverUrl, tracks);
     }
 
     public Task<MediaStream> ResolveAsync(TrackItem track, string quality, CancellationToken ct) =>
@@ -254,9 +311,9 @@ internal sealed partial class BilibiliApiClient : IMusicProvider, IDisposable
             DateTimeOffset.UtcNow.Add(response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(30));
     }
 
-    private static TrackItem? MapTrack(JsonElement video, JsonElement part = default, bool multiPart = false)
+    private static TrackItem? MapTrack(JsonElement video, JsonElement part = default, bool multiPart = false, string? episodeBv = null)
     {
-        var bv = video.Str("bvid");
+        var bv = episodeBv ?? video.Str("bvid");
         if (!VideoId().IsMatch(bv) || !bv.StartsWith("BV", StringComparison.OrdinalIgnoreCase)) return null;
         int page = (int)part.Int("page", 1);
         bv = "BV" + bv[2..];

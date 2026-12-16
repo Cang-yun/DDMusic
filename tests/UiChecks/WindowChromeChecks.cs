@@ -45,8 +45,31 @@ internal static partial class Program
         Check(Labels(row).Count() == 1, "the account row contains no secondary line");
         var labels = Labels(fixture.Control<ScrollViewer>("PreferencesScroll")).ToArray();
         Check(labels.Any(t => t.Text == "外观与效果") && labels.Any(t => t.Text == "账号与音源管理") &&
-              labels.All(t => t.FontSize >= 12 && !t.Text.Contains("咚咚音乐") && !t.Text.Contains("GitHub")),
-            "preferences retain section headings without captions or the About section");
+              labels.All(t => t.FontSize >= 12 && !t.Text.Contains("GitHub")),
+            "preferences retain section headings without small captions");
+        Check(labels.TakeLast(3).Select(t => t.Text).SequenceEqual(new[] { "关于", CloudLitePlayer.AppInfo.VersionLabel, "启动时自动检查更新" }) &&
+              fixture.Control<Button>("CheckUpdateButton").Content as string == "检查更新" &&
+              fixture.Control<CheckBox>("AutoUpdateToggle").Style == window.FindResource("MinimalToggleSwitchStyle"),
+            "About ends preferences with the assembly version, check button and startup switch");
+
+        foreach (var action in new[] { UpdateChoice.Ignore, UpdateChoice.Later })
+        {
+            var release = new UpdateRelease(new Version(2, 0, 0), new string('歌', 5000), 64000000, "");
+            var choice = UpdateChoice.Later;
+            var prompt = window.CreateUpdateDialog(release, selected => choice = selected);
+            LayoutPreview((FrameworkElement)prompt.Content, prompt.Width, 420);
+            var body = (StackPanel)prompt.BodyHost.Content;
+            var actions = (Grid)body.Children[^1];
+            var buttons = actions.Children.OfType<StackPanel>().SelectMany(p => p.Children.OfType<Button>()).ToArray();
+            double X(Button b) => b.TranslatePoint(new Point(), actions).X;
+            Check(prompt.Title.Contains("v2.0.0") && body.Children[0] is ScrollViewer { ActualHeight: > 0 and <= 210 } &&
+                  buttons.Select(b => b.Content).SequenceEqual(new[] { "忽略本次更新", "稍后", "立即" }) &&
+                  X(buttons[0]) + buttons[0].ActualWidth < X(buttons[1]) &&
+                  X(buttons[1]) + buttons[1].ActualWidth < X(buttons[2]),
+                "update dialog bounds long release notes and separates the three choices");
+            buttons[action == UpdateChoice.Ignore ? 0 : 1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(choice == action, $"update dialog preserves {action} without starting a download");
+        }
     }
 
     private static void CheckWindowChrome(WindowFixture fixture)

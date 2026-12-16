@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -23,10 +24,10 @@ public partial class MainWindow
     private UserProfile _biliProfile = new();
     private CancellationTokenSource? _sourcePageCts;
     private Func<int, CancellationToken, Task<TrackPage>>? _loadSourcePage;
-    private string? _sourcePageLabel;
     private int _sourcePage;
     private long _localPlaylistId;
-    private bool _loadingPage;
+    private bool _loadingPage, _hasMoreTracks;
+    private HashSet<(string, string)>? _sourceIds;
 
     private IMusicProvider? FindSource(string providerId) =>
         providerId == MediaIdentity.Local ? null : providerId == MediaIdentity.Bilibili ? _bilibili : _scripts?.Find(providerId);
@@ -80,6 +81,8 @@ public partial class MainWindow
             foreach (var provider in playlistSources)
                 MenuAction(menu, $"打开 {provider.Name} 歌单…", () => OpenPluginPlaylistAsync(provider));
         }
+        MenuDivider(menu);
+        MenuAction(menu, "搜索专辑…", () => OpenAlbumAsync(null));
         MenuDivider(menu);
         MenuAction(menu, "管理 JS 音源…", () => { OpenSourceSettings(fromPreferences: false); return Task.CompletedTask; });
         ShowMenu(menu);
@@ -142,8 +145,8 @@ public partial class MainWindow
             ShowToast("当前音源没有提供搜索");
             return;
         }
-        await OpenSourcePageAsync($"search_{provider.Id}_{query}", $"搜索：{query}",
-            (page, ct) => provider.SearchAsync(query, page, ct), provider.Name);
+        await OpenSourcePageAsync($"search_{provider.Id}_{query}", query,
+            (page, ct) => provider.SearchAsync(query, page, ct), $"来自 {provider.Name}");
     }
 
     private async Task OpenSourcePageAsync(string key, string title, Func<int, CancellationToken, Task<TrackPage>> load,
@@ -153,64 +156,131 @@ public partial class MainWindow
         _localPlaylistId = 0;
         _activeViewKey = key;
         _loadSourcePage = load;
-        _sourcePageLabel = sourceLabel;
         _sourcePageCts = new CancellationTokenSource();
         ShowTrackView(title, sourceLabel ?? "");
         ReplaceCurrentTracks([]);
         HeroActionRow.Visibility = Visibility.Collapsed;
         UpdateNavIndicators();
+        _sourceIds = [];
         await LoadSourcePageAsync();
     }
 
     private void ResetSourcePage()
     {
+        _detailHistory?.Clear();
+        ClearTrackView();
+    }
+
+    private void ClearTrackView()
+    {
+        if (_globalSmoothScrolls is { Count: > 0 } && FindDescendant<ScrollViewer>(TracksListBox) is { } scroll)
+            _globalSmoothScrolls.Remove(scroll);
         _playlistCheck?.Cancel();
+        _filterCts?.Cancel();
         _sourcePageCts?.Cancel();
         _sourcePageCts?.Dispose();
         _sourcePageCts = null;
         _loadSourcePage = null;
-        _sourcePageLabel = null;
         _sourcePage = 0;
-        _loadingPage = false;
-        if (MoreResultsBtn != null) MoreResultsBtn.Visibility = Visibility.Collapsed;
+        _loadingPage = _hasMoreTracks = false;
+        _sourceIds = null;
+        _detailRequest?.Cancel();
+        _detailRequest = null;
+        _detail = null;
+        if (DetailBackButton != null) DetailBackButton.Visibility = Visibility.Collapsed;
+        if (AddAlbumButton != null) AddAlbumButton.Visibility = Visibility.Collapsed;
+        EndSelection();
         if (LocalPlaylistActionsBtn != null) LocalPlaylistActionsBtn.Visibility = Visibility.Collapsed;
     }
 
-    private async void MoreResults_Click(object sender, RoutedEventArgs e) => await LoadSourcePageAsync();
+    private void BindSourceScrolling() =>
+        LoadOnScroll(TracksListBox, () => _hasMoreTracks ? LoadSourcePageAsync() : Task.CompletedTask);
+
+    // Only downward movement can trigger a request. An extent change from appending rows cannot.
+    private static void LoadOnScroll(ListBox list, Func<Task> more)
+    {
+        static bool AtEnd(ScrollViewer viewer) =>
+            viewer.ViewportHeight > 0 && viewer.ScrollableHeight - viewer.VerticalOffset < 0.5;
+        list.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(async (_, e) =>
+        {
+            if (e.VerticalChange <= 0 || e.OriginalSource is not ScrollViewer viewer || !AtEnd(viewer)) return;
+            // WPF can pin the viewport to the new end when the virtualized list grows.
+            if (e.ExtentHeightChange > 0)
+            {
+                if (Math.Abs(e.VerticalChange - e.ExtentHeightChange) < 0.5)
+                    viewer.ScrollToVerticalOffset(e.VerticalOffset - e.VerticalChange);
+                return;
+            }
+            if (e.ViewportHeightChange == 0) await more();
+        }));
+        // At the end there is no ScrollChanged event on retry or when the first batch fits.
+        // The main window's smooth scrolling handler may already have handled the wheel.
+        list.AddHandler(Mouse.PreviewMouseWheelEvent, new MouseWheelEventHandler(async (_, e) =>
+        {
+            if (e.Delta < 0 && !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) &&
+                FindDescendant<ScrollViewer>(list) is { } viewer && AtEnd(viewer))
+                await more();
+        }), handledEventsToo: true);
+    }
 
     private async Task LoadSourcePageAsync()
     {
-        if (_loadingPage || _loadSourcePage == null || _sourcePageCts == null) return;
+        if (_loadingPage || _loadSourcePage == null || _sourcePageCts == null || _sourceIds == null) return;
         var ct = _sourcePageCts.Token;
+        int page = _sourcePage + 1;
         _loadingPage = true;
-        MoreResultsBtn.IsEnabled = false;
-        int loading = BeginLoading("正在加载曲目…");
+        int loading = page == 1 ? BeginLoading("正在加载曲目…") : -1;
         try
         {
-            var result = await _loadSourcePage(_sourcePage + 1, ct);
+            var result = await _loadSourcePage(page, ct);
             ct.ThrowIfCancellationRequested();
-            _sourcePage++;
-            var tracks = _allTracksInView.Concat(result.Tracks).DistinctBy(track => (track.ProviderId, track.ItemId)).ToList();
-            if (!string.IsNullOrWhiteSpace(result.Title)) ViewTitleText.Text = result.Title;
-            ViewSubtitleText.Text = tracks.Count == 0 ? "暂无结果" : _sourcePageLabel ?? "";
-            ReplaceCurrentTracks(tracks, animateReveal: _sourcePage == 1);
-            HeroActionRow.Visibility = tracks.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-            MoreResultsBtn.Visibility = result.HasMore ? Visibility.Visible : Visibility.Collapsed;
+            var tracks = result.Tracks.Where(t => _sourceIds.Add((t.ProviderId, t.ItemId))).ToList();
+            _sourcePage = page;
+            _hasMoreTracks = tracks.Count > 0 && result.HasMore &&
+                (result.TotalPages == null || page < result.TotalPages);
+            if (page == 1)
+            {
+                bool isSearch = _activeViewKey.StartsWith("search_", StringComparison.Ordinal);
+                if (!isSearch && !string.IsNullOrWhiteSpace(result.Title)) ViewTitleText.Text = result.Title;
+                if (tracks.Count == 0)
+                    ViewSubtitleText.Text = isSearch ? $"{ViewSubtitleText.Text} · 暂无结果" : "暂无结果";
+                ReplaceCurrentTracks(tracks, animateReveal: true);
+                HeroActionRow.Visibility = tracks.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            }
+            else if (tracks.Count > 0) AppendSourceTracks(tracks);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception error)
         {
-            if (!ct.IsCancellationRequested) ShowToast(error.Message);
+            if (!ct.IsCancellationRequested) ShowToast(page == 1 ? error.Message : "加载失败，向下滚动重试");
         }
         finally
         {
-            EndLoading(loading);
-            if (!ct.IsCancellationRequested)
-            {
-                _loadingPage = false;
-                MoreResultsBtn.IsEnabled = true;
-            }
+            if (loading >= 0) EndLoading(loading);
+            if (!ct.IsCancellationRequested) _loadingPage = false;
         }
+    }
+
+    private void AppendSourceTracks(List<TrackItem> tracks)
+    {
+        // Keep the bound collection alive so WPF retains the scroll offset, selection and containers.
+        var rows = (ObservableCollection<TrackItem>)TracksListBox.ItemsSource;
+        bool filtered = !ReferenceEquals(_currentTracks, _allTracksInView);
+        string keyword = PlaylistFilterBox.Text.Trim();
+        SyncLikedFlags(tracks);
+        SyncPlayingFlags(tracks);
+        foreach (var song in tracks)
+        {
+            song.Index = _allTracksInView.Count + 1;
+            _allTracksInView.Add(song);
+            if (filtered)
+            {
+                if (!MatchesFilter(song, keyword)) continue;
+                _currentTracks.Add(song);
+            }
+            rows.Add(song);
+        }
+        UpdateSelectionActions();
     }
 
     private void RefreshLocalPlaylists()
@@ -255,26 +325,30 @@ public partial class MainWindow
         try
         {
             bool importRequested = false;
-            var name = PlayerDialog.Prompt(this, "新建歌单", "歌单名称", "",
+            bool fromPopup = ReferenceEquals(sender, NewPlaylistInPopupBtn);
+            var selection = fromPopup ? _pendingAddTracks : null;
+            var name = PlayerDialog.Prompt(this, "新建歌单", "歌单名称",
+                fromPopup ? _detail?.Title ?? "" : "",
                 alternate: ("导入", () => importRequested = true));
             if (importRequested)
             {
                 if (ReferenceEquals(sender, NewPlaylistInPopupBtn))
                 {
                     AddToPlaylistPopup.IsOpen = false;
-                    _pendingAddTrack = null;
+                    _pendingAddTracks = null;
                 }
                 await ImportPlaylistsAsync();
                 return;
             }
             if (name == null) return;
-            long id = _library.Create(name);
-            if (ReferenceEquals(sender, NewPlaylistInPopupBtn) && _pendingAddTrack is { } track)
+            if (selection != null)
             {
-                if (await CanonicalTrackAsync(track) is { } canonical) _library.Add(id, canonical);
                 AddToPlaylistPopup.IsOpen = false;
-                _pendingAddTrack = null;
+                _pendingAddTracks = null;
+                await AddTracksAsync(null, name, selection);
+                return;
             }
+            long id = _library.Create(name);
             RefreshLocalPlaylists();
             await OpenPlaylistAsync(_createdPlaylists.First(p => p.Id == id));
         }
@@ -320,20 +394,21 @@ public partial class MainWindow
     {
         e.Handled = true;
         if (sender is FrameworkElement { Tag: TrackItem track } anchor)
-            OpenAddToPlaylist(anchor, track);
+            OpenAddToPlaylist(anchor, _batchMode && IsPicked(track) ? PickedTracks() : [track]);
     }
 
     private void BigAddToPlaylist_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement anchor && (_player.CurrentTrack ?? _pendingResumeTrack) is { } track)
-            OpenAddToPlaylist(anchor, track);
+            OpenAddToPlaylist(anchor, [track]);
     }
 
-    private void OpenAddToPlaylist(FrameworkElement anchor, TrackItem track)
+    private void OpenAddToPlaylist(FrameworkElement anchor, List<TrackItem> tracks)
     {
+        if (tracks.Count == 0) return;
         ActionPopup.IsOpen = false;
-        _pendingAddTrack = track;
-        AddToPlaylistSongText.Text = track.Name;
+        _pendingAddTracks = tracks;
+        AddToPlaylistSongText.Text = tracks.Count == 1 ? tracks[0].Name : $"已选 {tracks.Count} 首";
         AddToPlaylistList.ItemsSource = _createdPlaylists;
         AddToPlaylistEmptyText.Visibility = Visibility.Collapsed;
         AddToPlaylistPopup.PlacementTarget = anchor;
@@ -343,27 +418,20 @@ public partial class MainWindow
 
     private async void AddToPlaylistTarget_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement { Tag: PlaylistItem playlist } || _pendingAddTrack is not { } track) return;
-        _pendingAddTrack = null;
+        if (sender is not FrameworkElement { Tag: PlaylistItem playlist } || _pendingAddTracks is not { } tracks) return;
+        _pendingAddTracks = null;
         AddToPlaylistPopup.IsOpen = false;
-        try
-        {
-            var canonical = await CanonicalTrackAsync(track);
-            if (canonical == null) return;
-            bool added = _library.Add(playlist.Id, canonical);
-            await LibraryChangedAsync(playlist.Id);
-            ShowToast(added ? $"已加入「{playlist.Name}」" : "歌单中已有这首");
-        }
+        try { await AddTracksAsync(playlist.Id, playlist.Name, tracks); }
         catch (Exception error) { ShowToast(error.Message); }
     }
 
-    private async Task<TrackItem?> CanonicalTrackAsync(TrackItem track)
+    private async Task<TrackItem?> CanonicalTrackAsync(TrackItem track, CancellationToken ct = default)
     {
         if (track.Source != MusicSource.Bilibili || track.BilibiliCid > 0) return track;
         // The queue can resolve the saved BV and page later, even when details are temporarily unavailable.
         try
         {
-            var parts = await _bilibili.GetPartsAsync(track.ExternalId, CancellationToken.None);
+            var parts = await _bilibili.GetPartsAsync(track.ExternalId, ct);
             return parts.FirstOrDefault(part => part.BilibiliPage == track.BilibiliPage) ?? track;
         }
         catch (Exception error) when (error is System.Net.Http.HttpRequestException or InvalidOperationException or OperationCanceledException)
@@ -398,6 +466,11 @@ public partial class MainWindow
         {
             bool liked = _favorites.Contains((track.ProviderId, track.ItemId));
             if (liked) _library.Remove(LocalLibrary.FavoritesId, track);
+            else if (track.ProviderId == SongIdentity.Pending)
+            {
+                await AddTracksAsync(LocalLibrary.FavoritesId, "我喜欢", [track]);
+                return;
+            }
             else _library.Add(LocalLibrary.FavoritesId, track);
             track.IsLiked = !liked;
             await LibraryChangedAsync(LocalLibrary.FavoritesId);
@@ -411,11 +484,12 @@ public partial class MainWindow
         if (sender is not FrameworkElement { Tag: TrackItem track } anchor) return;
         var menu = NewMenu(anchor);
         if (track.Source == MusicSource.Bilibili)
-            MenuAction(menu, "查看视频分 P", async () =>
-            {
-                await OpenSourcePageAsync("parts_" + track.ExternalId, track.Name, async (_, ct) =>
-                    new(await _bilibili.GetPartsAsync(track.ExternalId, ct), false));
-            });
+        {
+            MenuAction(menu, "查看合集", () => OpenBilibiliCollectionAsync(track));
+            MenuAction(menu, "查看视频分 P", () => OpenBilibiliCollectionAsync(track, partsOnly: true));
+        }
+        else if (!string.IsNullOrWhiteSpace(track.Album))
+            MenuAction(menu, "查看专辑…", () => OpenAlbumAsync(track));
         if (_localPlaylistId > LocalLibrary.FavoritesId)
         {
             long id = _localPlaylistId;
@@ -433,7 +507,7 @@ public partial class MainWindow
                 await LibraryChangedAsync(id);
             });
         }
-        if (_localPlaylistId > 0)
+        if (_localPlaylistId > 0 || _detail is { IsBilibili: false })
             MenuAction(menu, "重新匹配音源…", () => OpenRepairAsync([track]));
         MenuAction(menu, "切换歌词源…", () => SelectLyricsAsync(track));
         MenuAction(menu, "导入此曲歌词…", () => ImportLyricsAsync(track));

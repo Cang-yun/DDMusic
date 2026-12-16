@@ -259,6 +259,9 @@ internal sealed class ScriptRegistry
     public static string PlatformName(string platform) => Catalogues.TryGetValue(platform, out var catalogue)
         ? catalogue.Name : platform;
 
+    // Read-only metadata, independent of the user's enabled playback platforms.
+    internal ScriptMusicProvider AlbumCatalogue => new(this, Catalogues["tx"]);
+
     public static IEnumerable<string> CatalogueIds() => Catalogues.Values.Select(plugin => plugin.Id);
 
     public IEnumerable<ScriptMusicProvider> Providers()
@@ -343,7 +346,7 @@ internal sealed class ScriptMusicProvider(ScriptRegistry registry, ScriptPlugin 
         .DistinctBy(chart => chart.Id).Take(20).ToArray();
 
     public async Task<TrackPage> LoadChartAsync(string id, int page, CancellationToken ct) =>
-        ReadPage(await registry.InvokeAsync(plugin, "getChart", ct, id, Math.Max(1, page)));
+        ReadPage(await registry.InvokeAsync(plugin, "getChart", ct, id, Math.Max(1, page)), Math.Max(1, page));
 
     public string QualityLabel(string id) => (CataloguePlatform != null ? LxMusicResolver.QualityLabel(id) :
         Qualities.FirstOrDefault(option => option.Id == id)?.Name) ?? id;
@@ -368,7 +371,7 @@ internal sealed class ScriptMusicProvider(ScriptRegistry registry, ScriptPlugin 
 
     public async Task<TrackPage> SearchAsync(string query, int page, CancellationToken ct)
     {
-        var result = ReadPage(await registry.InvokeAsync(plugin, "search", ct, query, page));
+        var result = ReadPage(await registry.InvokeAsync(plugin, "search", ct, query, page), page);
         // Standalone catalogue scripts can also return tracks delegated to the current LX resolver.
         if (CataloguePlatform == null && !plugin.Supports("getMediaSource") &&
             registry.ActiveLxResolver?.DisabledLxPlatforms is { Length: > 0 } disabled)
@@ -381,9 +384,9 @@ internal sealed class ScriptMusicProvider(ScriptRegistry registry, ScriptPlugin 
         if (page == 1 && plugin.Methods.Contains("importPlaylist") && Uri.TryCreate(id, UriKind.Absolute, out _))
         {
             var imported = await registry.InvokeAsync(plugin, "importPlaylist", ct, id);
-            if (imported.ValueKind != JsonValueKind.Null) return ReadPage(imported);
+            if (imported.ValueKind != JsonValueKind.Null) return ReadPage(imported, page);
         }
-        return ReadPage(await registry.InvokeAsync(plugin, "getPlaylist", ct, id, page));
+        return ReadPage(await registry.InvokeAsync(plugin, "getPlaylist", ct, id, page), page);
     }
 
     public async Task<MediaStream> ResolveAsync(TrackItem track, string quality, CancellationToken ct)
@@ -454,11 +457,25 @@ internal sealed class ScriptMusicProvider(ScriptRegistry registry, ScriptPlugin 
             : null).OfType<LyricCandidate>().ToList();
     }
 
-    private TrackPage ReadPage(JsonElement result)
+    internal async Task<(List<TrackItem> Songs, int Total)> AlbumPageAsync(string mid, int offset, CancellationToken ct)
+    {
+        if (CataloguePlatform != "tx") throw new InvalidOperationException("无法读取专辑");
+        var page = await registry.InvokeAsync(plugin, "getAlbum", ct, mid, offset);
+        int total = checked((int)page.Int("total"));
+        var songs = page.Get("tracks").Rows().Select(MapTrack).OfType<TrackItem>().ToList();
+        if (total is < 1 or > 5000 || songs.Count == 0 || songs.Count != page.Get("tracks").GetArrayLength())
+            throw new InvalidDataException("专辑曲目不完整，请重试");
+        return (songs, total);
+    }
+
+    private TrackPage ReadPage(JsonElement result, int page)
     {
         var rows = result.ValueKind == JsonValueKind.Array ? result : result.Get("tracks");
         var tracks = rows.Rows().Take(250).Select(MapTrack).OfType<TrackItem>().DistinctBy(track => track.ItemId).ToList();
-        return new(tracks, tracks.Count > 0 && result.Bool("hasMore"), result.Str("title"));
+        int pages = (int)Math.Clamp(result.Int("totalPages"), 0, 999999);
+        bool more = result.Get("hasMore").ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? result.Bool("hasMore") : page < pages;
+        return new(tracks, tracks.Count > 0 && more, result.Str("title"), pages > 0 ? pages : null);
     }
 
     private TrackItem? MapTrack(JsonElement value)

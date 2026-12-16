@@ -43,6 +43,8 @@ public partial class MainWindow
         var choices = new ObservableCollection<RepairChoice>();
         results.ItemsSource = choices;
         var info = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, Margin = new(0, 0, 0, 14) };
+        var seen = new HashSet<(string Provider, string Item, string? Resolver)>();
+        int nextPage = 0;
         var preview = PlayerDialog.Action("试听");
         var next = PlayerDialog.Action("下一首");
         var confirm = PlayerDialog.Action("确认替换", true);
@@ -52,7 +54,8 @@ public partial class MainWindow
             Children =
             {
                 new DockPanel { Margin = new(0, 0, 0, 10), Children = { replaceAll, target } },
-                new DockPanel { Children = { search, query } }, results, info, DialogActions(next, preview, confirm)
+                new DockPanel { Children = { search, query } }, results,
+                info, DialogActions(next, preview, confirm)
             }
         });
         CancellationTokenSource? searchRequest = null, audition = null;
@@ -91,25 +94,33 @@ public partial class MainWindow
             query.Text = $"{track.Name} {track.Artists}".Trim();
             _ = SearchAsync();
         }
-        async Task SearchAsync()
+        async Task SearchAsync(bool append = false)
         {
-            if (saving || string.IsNullOrWhiteSpace(query.Text)) return;
-            StopPreview();
+            if (saving || string.IsNullOrWhiteSpace(query.Text) ||
+                append && (searchRequest != null || nextPage == 0)) return;
+            int page = append ? nextPage : 1;
+            if (!append)
+            {
+                StopPreview();
+                nextPage = 0;
+                seen.Clear();
+                choices.Clear();
+            }
             searchRequest?.Cancel();
             using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             searchRequest = request;
             var ct = request.Token;
             var song = remaining[index];
             string term = query.Text.Trim();
-            choices.Clear();
-            info.Text = "正在查找可用版本…";
+            if (audition == null) info.Text = "正在查找可用版本…";
             void Add(TrackItem item)
             {
                 ct.ThrowIfCancellationRequested();
+                if (!seen.Add((item.ProviderId, item.ItemId, item.ResolverId))) return;
                 string album = string.IsNullOrWhiteSpace(item.Album) ? "" : $" · {item.Album}";
                 string script = item.ResolverId == null ? "" : " · " + _scripts.Plugins.FirstOrDefault(p => p.Id == item.ResolverId)?.Name;
                 choices.Add(new(item, item.Name, item.Artists + album, $"{SourceLabel(item)}{script}   {item.DurationText}"));
-                if (results.SelectedIndex < 0 && SongIdentity.Match(song, item) >= 95)
+                if (!append && results.SelectedIndex < 0 && SongIdentity.Match(song, item) >= 95)
                 {
                     results.SelectedIndex = choices.Count - 1;
                     results.ScrollIntoView(results.SelectedItem);
@@ -118,9 +129,19 @@ public partial class MainWindow
             try
             {
                 if (song.Source == MusicSource.Bilibili)
-                    foreach (var candidate in (await _bilibili.SearchAsync(term, 1, ct)).Tracks) Add(candidate);
+                {
+                    var data = await _bilibili.SearchAsync(term, page, ct);
+                    ct.ThrowIfCancellationRequested();
+                    foreach (var candidate in data.Tracks) Add(candidate);
+                    nextPage = data.HasMore ? page + 1 : 0;
+                }
                 else
-                    await foreach (var candidate in CandidatesAsync(song, new(), ct, term)) Add(candidate);
+                {
+                    var state = new MatchSearch { Page = page };
+                    await foreach (var candidate in CandidatesAsync(song, state, ct, term)) Add(candidate);
+                    ct.ThrowIfCancellationRequested();
+                    nextPage = state.HasMore ? page + 1 : 0;
+                }
                 ct.ThrowIfCancellationRequested();
                 if (!saving && audition == null) info.Text = choices.Count == 0 ? "没有找到歌曲，请更换关键词或检查音源" : "确认后将永久替换歌单中的歌曲";
             }
@@ -133,6 +154,8 @@ public partial class MainWindow
             StopPreview();
             preview.IsEnabled = confirm.IsEnabled = results.SelectedItem != null && !saving;
         };
+        LoadOnScroll(results, () => SearchAsync(append: true));
+        query.TextChanged += (_, _) => { searchRequest?.Cancel(); nextPage = 0; };
         search.Click += async (_, _) => await SearchAsync();
         query.KeyDown += async (_, e) =>
         {

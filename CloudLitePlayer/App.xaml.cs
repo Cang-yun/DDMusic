@@ -34,7 +34,7 @@ public partial class App : Application
         InstallGlobalExceptionHandlers();
 
         var exeName = Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? string.Empty);
-        bool isInstallerMode = !MediaIdentity.IsPortable && (
+        bool isInstallerMode = !MediaIdentity.IsInstalled && (
             e.Args.Any(a => a.Equals("--install", StringComparison.OrdinalIgnoreCase)) ||
             exeName.Contains("安装包", StringComparison.OrdinalIgnoreCase) ||
             exeName.Contains("Setup", StringComparison.OrdinalIgnoreCase));

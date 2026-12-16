@@ -87,6 +87,7 @@ internal static partial class Program
             Run(nameof(CheckArtworkStyle), CheckArtworkStyle);
             Run(nameof(CheckBilibiliSearchLayout), CheckBilibiliSearchLayout);
             Run(nameof(CheckSourceSearchEntry), CheckSourceSearchEntry);
+            Run(nameof(CheckAlbumAndSelection), CheckAlbumAndSelection);
             Run(nameof(CheckHome), CheckHome);
             Run(nameof(CheckHomeSourceNavigation), CheckHomeSourceNavigation);
             Run(nameof(CheckLyricPicker), CheckLyricPicker);
@@ -209,8 +210,13 @@ internal static partial class Program
             var result = (TrackItem)fixture.Control<ListBox>("TracksListBox").Items[0]!;
             Check(result.Name == "试搜歌曲" && result.ProviderId == plugin.Id &&
                   fixture.Control<Grid>("HeroActionRow").Visibility == Visibility.Visible &&
-                  fixture.Control<TextBlock>("ViewSubtitleText").Text == plugin.Name,
-                "the search button invokes the imported JS provider and displays its results");
+                  fixture.Control<TextBlock>("ViewTitleText").Text == "试搜歌曲" &&
+                  fixture.Control<TextBlock>("ViewSubtitleText").Text == $"来自 {plugin.Name}",
+                "search displays the exact keyword and names the imported JS provider");
+            var category = fixture.Control<TextBlock>("ViewCategoryBadgeText");
+            var subtitle = fixture.Control<TextBlock>("ViewSubtitleText");
+            Check(category.Visibility == Visibility.Hidden && subtitle.Visibility == Visibility.Visible,
+                "only the search caption is hidden and its layout space is reserved");
 
             registry.Plugins[1] = registry.Plugins[1] with
             {
@@ -664,12 +670,16 @@ internal static partial class Program
                 Set(Window, "_player", _player);
                 Set(Window, "_settings", new AppSettings());
                 Set(Window, "_favorites", new HashSet<(string Provider, string Item)>());
+                Set(Window, "_libraryLifetime", new CancellationTokenSource());
+                Set(Window, "_matchingImports", new HashSet<long>());
+                Set(Window, "_picked", new Dictionary<(string, string), TrackItem>());
                 Set(Window, "_musicFolders", new ObservableCollection<MusicFolder>());
                 Set(Window, "_allTracksInView", new List<TrackItem>());
                 Set(Window, "_initializingSettings", true);
                 Set(Window, "_syncingVolume", true);
                 Set(Window, "_suppressFilterRebuild", true);
                 Window.InitializeComponent();
+                Call(Window, "BindSourceScrolling");
 
                 var previewType = typeof(MainWindow).Assembly.GetType("CloudLitePlayer.Services.TaskbarPreviewService", throwOnError: true)!;
                 _preview = (IDisposable)Activator.CreateInstance(previewType, Window, (Action)(() => { }), (Action)(() => { }), (Action)(() => { }))!;
@@ -720,6 +730,7 @@ internal static partial class Program
             // 不 Close/Shutdown，不触发产品的会话、最近播放、设置持久化退出路径。
             foreach (var field in typeof(MainWindow).GetFields(InstanceMembers))
                 if (field.GetValue(Window) is DispatcherTimer timer) timer.Stop();
+            (Get(Window, "_libraryLifetime") as CancellationTokenSource)?.Dispose();
             _preview?.Dispose();
             _preview = null;
             _player.Dispose();

@@ -178,14 +178,21 @@ public partial class MainWindow : Window
         ArtistTopSongsGrid.ItemsSource = _artistTopSongs9;
         ArtistAlbumsGrid.ItemsSource = _artistAlbums;
         TracksListBox.ItemsSource = _currentTracks;
+        BindSourceScrolling();
         LyricsItemsControl.ItemsSource = null;
 
         ApplyAntiBandingDither();
         InitializeHome();
         UpdateLyricsTranslationVisual();
 
+        // The 13 DIP CJK captions need a one-pixel baseline correction at 100% only.
+        void AlignTrackCaptions(DpiScale dpi) =>
+            HeroActionRow.Resources["TrackCaptionInset"] = dpi.DpiScaleY == 1
+                ? new Thickness(0, 1, 0, -1) : new Thickness();
+
         SourceInitialized += (_, _) =>
         {
+            AlignTrackCaptions(VisualTreeHelper.GetDpi(this));
             if (PresentationSource.FromVisual(this) is HwndSource src)
             {
                 src.AddHook(WndProcHook);
@@ -247,7 +254,11 @@ public partial class MainWindow : Window
 
         Loaded += MainWindow_Loaded;
         LocationChanged += (_, _) => RefreshCurrentMonitorHz();
-        DpiChanged += (_, _) => RefreshCurrentMonitorHz(force: true);
+        DpiChanged += (_, e) =>
+        {
+            AlignTrackCaptions(e.NewDpi);
+            RefreshCurrentMonitorHz(force: true);
+        };
         Deactivated += (_, _) => SetImmersiveCursorHidden(false);
 
         _idleHideTimer = new DispatcherTimer
@@ -306,6 +317,7 @@ public partial class MainWindow : Window
         _initializingSettings = true;
         RepairFailedToggle.IsChecked = _settings.RepairFailedTracks;
         SkipFailedToggle.IsChecked = _settings.SkipFailedTracks;
+        AutoUpdateToggle.IsChecked = _settings.CheckUpdatesAtStartup;
         _scripts.ActiveLxResolverId = _settings.ActiveLxResolverId;
         _player.PauseFadeMs = _settings.PauseFadeMs;
 
@@ -459,6 +471,7 @@ public partial class MainWindow : Window
         RefreshCurrentMonitorHz(force: true);
         RestoreLastPlaybackState();
         UpdateTopBarCompactLayout();
+        _ = CheckForUpdatesOnStartupAsync();
 
         try
         {
@@ -1182,11 +1195,15 @@ public partial class MainWindow : Window
         PlaylistFilterPlaceholder.Text = isSearch ? "筛选当前结果" : "歌单内搜索";
         if (ViewCategoryBadgeText != null)
         {
+            ViewCategoryBadgeText.SetResourceReference(StyleProperty, isSearch ? "TrackHeaderCaption" : "TrackHeaderCategory");
             ViewCategoryBadgeText.Text = _activeViewKey.StartsWith("local_", StringComparison.Ordinal) ? "我的歌单" :
                 _activeViewKey.StartsWith("folder_", StringComparison.Ordinal) ? "本地歌单" : isSearch ? "搜索结果" : "";
-            ViewCategoryBadgeText.Visibility = ViewCategoryBadgeText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            // Reserve the caption's original height to keep the keyword and source in place.
+            ViewCategoryBadgeText.Visibility = isSearch ? Visibility.Hidden :
+                ViewCategoryBadgeText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         // 清空过滤框会触发 TextChanged → 140ms 后再整表重建一次，切页时等于白卡一下
+        _filterCts?.Cancel();
         _suppressFilterRebuild = true;
         PlaylistFilterBox.Text = string.Empty;
         _suppressFilterRebuild = false;
@@ -1249,7 +1266,8 @@ public partial class MainWindow : Window
         SyncLikedFlags(tracks);
         SyncPlayingFlags(tracks);
         _allTracksInView = tracks;
-        bool hideAlbum = _activeViewKey.StartsWith($"search_{MediaIdentity.Bilibili}_", StringComparison.Ordinal) &&
+        bool hideAlbum = _detail?.IsBilibili == true ||
+            _activeViewKey.StartsWith($"search_{MediaIdentity.Bilibili}_", StringComparison.Ordinal) &&
             tracks.All(track => string.IsNullOrWhiteSpace(track.Album));
         TracksListBox.Tag = hideAlbum;
         TrackListHeaderTitleColumn.Width = new GridLength(hideAlbum ? 68 : 42, GridUnitType.Star);
@@ -1301,6 +1319,7 @@ public partial class MainWindow : Window
             return;
 
         ApplyPlaylistFilter(kw);
+        ResetTracksScrollToTop();
     }
 
     /// <summary>
@@ -1318,6 +1337,12 @@ public partial class MainWindow : Window
 
 
 
+    private static bool MatchesFilter(TrackItem track, string? keyword) =>
+        string.IsNullOrEmpty(keyword) ||
+        track.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+        track.Artists.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+        track.Album.Contains(keyword, StringComparison.OrdinalIgnoreCase);
+
     private void ApplyPlaylistFilter(string? keyword)
     {
         var kw = keyword?.Trim();
@@ -1325,28 +1350,10 @@ public partial class MainWindow : Window
         for (int i = 0; i < _allTracksInView.Count; i++)
             _allTracksInView[i].Index = i + 1;
 
-        List<TrackItem> visible;
-        if (string.IsNullOrEmpty(kw))
-        {
-            visible = _allTracksInView;
-        }
-        else
-        {
-            visible = new List<TrackItem>(Math.Min(_allTracksInView.Count, 256));
-            foreach (var t in _allTracksInView)
-            {
-                if (t.Name.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
-                    t.Artists.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
-                    t.Album.Contains(kw, StringComparison.OrdinalIgnoreCase))
-                {
-                    visible.Add(t);
-                }
-            }
-        }
-
-        _currentTracks = visible;
-        // 一次 Reset，而不是 Clear+Add 上千次
-        TracksListBox.ItemsSource = visible;
+        _currentTracks = string.IsNullOrEmpty(kw)
+            ? _allTracksInView
+            : _allTracksInView.Where(track => MatchesFilter(track, kw)).ToList();
+        SetVisibleRows(_currentTracks);
     }
 
     #endregion
@@ -1355,15 +1362,14 @@ public partial class MainWindow : Window
 
     private async void TracksListBox_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (TracksListBox.SelectedItem is TrackItem track)
-        {
-            _queueSourceName = ViewTitleText.Text?.Trim() ?? string.Empty;
-            _player.SetQueueAndSelect(QueueSourceFor([track]), track);
-            await PlayTrackAsync(track);
-        }
+        if (_batchMode || e.OriginalSource is not DependencyObject origin ||
+            ItemsControl.ContainerFromElement(TracksListBox, origin) is not ListBoxItem { DataContext: TrackItem track }) return;
+        _queueSourceName = ViewTitleText.Text?.Trim() ?? string.Empty;
+        _player.SetQueueAndSelect(QueueSourceFor([track]), track);
+        await PlayTrackAsync(track);
     }
 
-    private TrackItem? _pendingAddTrack;
+    private List<TrackItem>? _pendingAddTracks;
 
     private async void RowPlayNextBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -1391,7 +1397,7 @@ public partial class MainWindow : Window
         if (sender is FrameworkElement fe && fe.Tag is TrackItem track)
         {
             _queueSourceName = ViewTitleText.Text?.Trim() ?? string.Empty;
-            TracksListBox.SelectedItem = track;
+            if (!_batchMode) TracksListBox.SelectedItem = track;
             _player.SetQueueAndSelect(QueueSourceFor([track]), track);
             await PlayTrackAsync(track);
         }
@@ -1621,7 +1627,8 @@ public partial class MainWindow : Window
             var previousAudioFile = _workingAudioFile;
 
             TimeSpan? startPos = startPositionSeconds > 0.5 ? TimeSpan.FromSeconds(startPositionSeconds) : null;
-            string? error = await TryStartAsync(track, cts, startPos);
+            bool pendingMatch = track.ProviderId == SongIdentity.Pending;
+            string? error = pendingMatch ? "未找到可用音源" : await TryStartAsync(track, cts, startPos);
             ct.ThrowIfCancellationRequested();
             if (error != null && track.Source is MusicSource.Script or MusicSource.Bilibili &&
                 NetworkAvailable && PlaybackProvider(track) != null)
@@ -1635,7 +1642,7 @@ public partial class MainWindow : Window
                     return;
                 }
                 var status = new MatchSearch();
-                if (_settings.RepairFailedTracks)
+                if (pendingMatch || _settings.RepairFailedTracks)
                 {
                     await foreach (var candidate in CandidatesAsync(track, status, ct))
                     {
@@ -1659,7 +1666,7 @@ public partial class MainWindow : Window
                         try
                         {
                             ApplyRepair(track, candidate, playing: true);
-                            ShowToast($"《{track.Name}》已换源至{SourceLabel(candidate)}");
+                            if (!pendingMatch) ShowToast($"《{track.Name}》已换源至{SourceLabel(candidate)}");
                         }
                         catch (Exception ex) { ShowToast($"已换源，保存失败：{ex.Message}"); }
                         track = candidate;
@@ -2457,9 +2464,11 @@ public partial class MainWindow : Window
         BigTitleText.Text = track.Name;
         BigArtistsControl.ItemsSource = track.ArtistList;
 
+        bool bili = track.Source == MusicSource.Bilibili;
         bool hasAlbum = !string.IsNullOrWhiteSpace(track.Album);
-        BigAlbumText.Visibility = hasAlbum ? Visibility.Visible : Visibility.Collapsed;
-        BigAlbumText.Text = track.Album;
+        BigAlbumText.Visibility = hasAlbum || bili ? Visibility.Visible : Visibility.Collapsed;
+        BigAlbumText.Text = bili && !hasAlbum ? "查看合集" : track.Album;
+        BigAlbumText.ToolTip = bili ? "点击查看合集" : "点击查看专辑详情";
         UpdateBigLikeVisual(track);
         UpdateQualityBadgeTexts();
         LyricsTranslationBtn.Visibility = Visibility.Collapsed;
@@ -5092,6 +5101,7 @@ public partial class MainWindow : Window
         foreach (var folder in _musicFolders) folder.Dispose();
         _imageCache.Dispose();
         _sourcePageCts?.Cancel();
+        _detailRequest?.Cancel();
         _bilibili.Dispose();
         _library.Dispose();
         _lyricsMatcher.Dispose();
@@ -5974,10 +5984,16 @@ public partial class MainWindow : Window
     {
         MarkUserActivity();
 
-        if (e.ChangedButton == MouseButton.XButton1 && _isLyricsViewOpen)
+        if (e.ChangedButton != MouseButton.XButton1) return;
+        if (_isLyricsViewOpen)
         {
             e.Handled = true;
             CloseLyricsView_Click(this, e);
+        }
+        else if (_detail != null && !_isQueueOpen && !_isSettingsOpen && LoginOverlay.Visibility != Visibility.Visible)
+        {
+            e.Handled = true;
+            DetailBack_Click(this, e);
         }
     }
 
@@ -6184,6 +6200,12 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
+            if (_batchMode)
+            {
+                EndSelection();
+                e.Handled = true;
+                return;
+            }
             return;
         }
 
@@ -6192,6 +6214,15 @@ public partial class MainWindow : Window
 
         bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
 
+        if (ctrl && e.Key == Key.A && TrackListView.IsVisible && !_isQueueOpen && !_isLyricsViewOpen &&
+            SettingsOverlay.Visibility != Visibility.Visible && LoginOverlay.Visibility != Visibility.Visible)
+        {
+            _batchMode = true;
+            TracksListBox.SelectAll();
+            UpdateSelectionActions();
+            e.Handled = true;
+            return;
+        }
         switch (e.Key)
         {
             case Key.Space:

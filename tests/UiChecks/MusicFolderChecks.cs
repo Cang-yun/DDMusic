@@ -131,7 +131,7 @@ internal static partial class Program
             Check(lyric.Result?.Source == "本地 LRC", "same-name lyric file");
             Call(window, "ToggleLocalLikeAsync", track);
             var mine = ((ObservableCollection<PlaylistItem>)Get(window, "_createdPlaylists")!).Last();
-            Set(window, "_pendingAddTrack", track);
+            Set(window, "_pendingAddTracks", new List<TrackItem> { track });
             Call(window, "AddToPlaylistTarget_Click", new Button { Tag = mine }, new RoutedEventArgs());
             Check(library.Contains(LocalLibrary.FavoritesId, track) && library.Contains(mine.Id, track) &&
                   !library.Add(mine.Id, track) && library.Folders().Single().Id == folderId,
@@ -280,6 +280,18 @@ internal static partial class Program
                 Check(replace.GetAwaiter().GetResult() && stub.Requests == 1 &&
                       library.Tracks(second.Ids.Single()).Single() is { ProviderId: "portable", ItemId: "correct", IsUnavailable: false },
                     "passive repair runs the JS catalogue, rejects Live, probes a short range and persists the new source");
+                var albumSongs = new List<TrackItem> { track, missing.ToTrack() };
+                Call(window, "DisplayAlbum", new AlbumResult(new AlbumChoice("mid", "混合专辑", "林间"), albumSongs));
+                fixture.Control<Button>("AddAlbumButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var mixedId = library.Create("整张专辑");
+                var destination = library.Playlists().Single(p => p.Id == mixedId);
+                Call(window, "AddToPlaylistTarget_Click", new Button { Tag = destination }, new RoutedEventArgs());
+                PumpUntil(() => ((HashSet<long>)Get(window, "_matchingImports")!).Count == 0);
+                var mixed = library.Tracks(mixedId);
+                Check(mixed.Count == 2 && mixed[0].ExternalId == path &&
+                      mixed[1] is { ProviderId: "portable", ItemId: "correct", IsUnavailable: false } &&
+                      registry.FindCatalogue("tx") == null, "adding a whole QQ album matches local and enabled JS tracks in order without a QQ resolver");
+                Call(window, "ResetSourcePage");
                 CheckBatchRepairs(window, library, registry, stub, root.FullName);
                 Set(window, "_audioTransport", null);
             }

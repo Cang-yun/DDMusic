@@ -53,7 +53,8 @@ public partial class MainWindow
     private bool ApplyRepair(TrackItem old, TrackItem next, bool playing = false)
     {
         int count = _library.ReplaceTrack(old, next);
-        if (count == 0 && !playing) return false;
+        bool albumRow = _detail is { IsBilibili: false } && _allTracksInView.Any(t => SongIdentity.Same(t, old));
+        if (count == 0 && !playing && !albumRow) return false;
         bool queued = _player.Queue.Any(t => SongIdentity.Same(t, old));
         if (!playing && queued) _player.ReplaceQueueTrack(old, next);
         if (SongIdentity.Same(old, next)) _streamCache.Remove(CapturePlaybackKey(old));
@@ -70,19 +71,22 @@ public partial class MainWindow
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             { DiagnosticLogger.Warn("History", ex.GetType().Name); }
         }
-        if (count > 0)
+        if (count > 0 || albumRow)
         {
-            RefreshLocalPlaylists();
-            if (_localPlaylistId > 0 && _allTracksInView.Any(t => SongIdentity.Same(t, old)))
+            if (count > 0) RefreshLocalPlaylists();
+            if (albumRow || _localPlaylistId > 0 && _allTracksInView.Any(t => SongIdentity.Same(t, old)))
             {
                 var scroll = FindDescendant<System.Windows.Controls.ScrollViewer>(TracksListBox);
                 double offset = scroll?.VerticalOffset ?? 0;
-                var updated = _allTracksInView.Select(t => SongIdentity.Same(t, old) ? next : t).DistinctBy(t => t.Id).ToList();
+                var updated = _allTracksInView.Select(t => SongIdentity.Same(t, old) ? next : t).ToList();
+                if (!albumRow) updated = updated.DistinctBy(t => t.Id).ToList();
+                if (_picked.Remove((old.ProviderId, old.ItemId)))
+                    _picked[(next.ProviderId, next.ItemId)] = next;
                 _allTracksInView = updated;
                 SyncPlayingFlags(updated);
                 ApplyPlaylistFilter(PlaylistFilterBox.Text);
                 if (offset > 0) scroll?.ScrollToVerticalOffset(offset);
-                if (_createdPlaylists.FirstOrDefault(p => p.Id == _localPlaylistId) is { } list)
+                if (!albumRow && _createdPlaylists.FirstOrDefault(p => p.Id == _localPlaylistId) is { } list)
                     SetHeroCover(FindPlaylistCover(list, _allTracksInView));
             }
             SyncLikedFlags(_allTracksInView);
@@ -134,6 +138,8 @@ public partial class MainWindow
     private sealed class MatchSearch
     {
         public bool Inconclusive;
+        public int Page = 1;
+        public bool HasMore;
     }
 
     // Local matches come exclusively from folders already registered on this computer.
@@ -155,8 +161,10 @@ public partial class MainWindow
             var locals = _musicFolders.SelectMany(f => f.Tracks).Where(t =>
                 (!manual || query.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(word =>
                     (t.Name + " " + t.Artists).Contains(word, StringComparison.OrdinalIgnoreCase))) && Eligible(t))
-                .OrderByDescending(t => SongIdentity.Match(original, t)).Take(12).ToList();
-            foreach (var local in locals)
+                .OrderByDescending(t => SongIdentity.Match(original, t))
+                .Skip((status.Page - 1) * 12).Take(13).ToList();
+            if (manual && locals.Count > 12) status.HasMore = true;
+            foreach (var local in locals.Take(12))
             {
                 ct.ThrowIfCancellationRequested();
                 if (await ProbeTrackAsync(local, ct) == true) yield return local;
@@ -175,14 +183,18 @@ public partial class MainWindow
             {
                 using var search = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 search.CancelAfter(TimeSpan.FromSeconds(7));
-                try { pages[source.Id] = page = await source.SearchAsync(query, 1, search.Token); }
+                try
+                {
+                    pages[source.Id] = page = await source.SearchAsync(query, status.Page, search.Token);
+                    if (manual && page.HasMore) status.HasMore = true;
+                }
                 catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OutOfMemoryException)
                 {
                     status.Inconclusive = true;
                     continue;
                 }
             }
-            foreach (var row in page.Tracks.OrderByDescending(t => SongIdentity.Match(original, t)).Take(manual ? 8 : 5))
+            foreach (var row in page.Tracks.OrderByDescending(t => SongIdentity.Match(original, t)).Take(manual ? 250 : 5))
             {
                 ct.ThrowIfCancellationRequested();
                 if (revision != _matchRevision) { status.Inconclusive = true; yield break; }

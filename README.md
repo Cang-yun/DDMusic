@@ -16,6 +16,12 @@ Windows 原生音乐播放器，基于 .NET 10、WPF 和 BASS。内置 B 站音�
 
 ## 使用
 
+在 B 站视频的「…」菜单里点「查看合集」，可以按 UP 主的编排浏览视频，也可以点「查看视频分 P」只看当前视频。支持整组播放和添加到歌单。进入合集、分 P 或专辑后，点击侧边栏右侧的返回箭头或使用鼠标返回键即可回到上一页。
+
+点击歌曲列表或播放页里的专辑名，也可以从搜索框左侧的音源菜单打开「搜索专辑」。用专辑名、歌曲名或歌手查找，确认版本后点「全部添加到歌单」，可选已有歌单或新建同名歌单。专辑查询使用 QQ 音乐的曲目信息，即使关闭了 QQ 播放平台也能查。播放和入库匹配仍使用已启用的音源及已扫描的本地音乐。
+
+点击「多选」可以逐首选中，或直接按住 Ctrl 点选、按住 Shift 连选。按 Ctrl+A 全选当前列表里已加载的歌曲，按 Esc 退出多选。滚动到搜索结果底部会自动追加下一批，已选歌曲保持选中，可以一起播放或加入歌单。
+
 点击「本地歌单」旁的加号，可一次选取多个音乐文件夹。每个文件夹对应一张歌单，启动时自动扫描，运行中会随文件增删更新。双击歌曲播放，点击歌曲旁的加号加入「我的歌单」。歌单页的「···」可重新扫描或移除文件夹。移除文件夹会保留原文件和已收藏的歌曲。收藏按原文件路径保存，移动或重命名文件后需要重新添加歌曲。
 
 点击「我的歌单」或「本地歌单」详情页的大封面，或打开「···」里的「更换封面」，就能从歌单内选择歌曲封面。点击「恢复自动选择」可重新使用第一首带封面的歌曲。
@@ -38,13 +44,20 @@ Windows 原生音乐播放器，基于 .NET 10、WPF 和 BASS。内置 B 站音�
 
 ## 数据
 
-安装版和便携版都在 `咚咚音乐.exe` 旁保留 `portable.flag`，将歌单、歌词、插件、设置和日志放在安装目录下的 `Data` 中。封面缓存位于 `Data\covers`，音频缓冲位于 `Data\audio-cache`。B 站会话通过 Windows DPAPI 保存。设置中的「打开数据目录」会打开实际的数据目录。
+安装版将歌单、歌词、插件、设置和日志放在安装目录下的 `Data` 中。封面缓存位于 `Data\covers`，音频缓冲位于 `Data\audio-cache`。B 站会话通过 Windows DPAPI 保存。设置中的「打开数据目录」会打开实际的数据目录。
 
-默认安装在 `%LOCALAPPDATA%\Programs\DDMusic`。便携版解压后运行 `DDMusic\咚咚音乐.exe`。覆盖更新和卸载会保留 `Data`。
+默认安装在 `%LOCALAPPDATA%\Programs\DDMusic`。覆盖更新和卸载会保留 `Data`。
 
 在「偏好设置 → 性能、内存与缓存管理」中可修改封面缓存上限或清理缓存。在线封面和本地音乐缩略图共用默认 500 MB 的磁盘空间，优先淘汰最久未使用的图片。本地列表按需生成最长边 240 像素的缩略图，播放时直接读取内嵌封面或同目录图片。新版首次启动会移除旧版生成的高清封面副本。
 
-普通运行和旧单文件版使用 `%LOCALAPPDATA%\DDMusic\Sources` 存放数据，缓存分别在该目录的 `covers` 子目录及 `%TEMP%\DDMusicAudio`。
+开发环境及旧单文件版使用 `%LOCALAPPDATA%\DDMusic\Sources` 存放数据，缓存分别在该目录的 `covers` 子目录及 `%TEMP%\DDMusicAudio`。
+
+## 检查更新
+
+在「偏好设置 → 关于」里点击「检查更新」。安装版默认每天首次启动时检查 GitHub 上的正式版，可关闭自动检查。
+
+- 「立即」下载并验证安装包，成功后退出播放器，原地安装并自动重新打开。下载时可取消。
+- 「稍后」在下次启动时再提醒。「忽略本次更新」只跳过这个版本，手动检查仍可找到它。
 
 ## 构建
 
@@ -53,11 +66,12 @@ Windows 原生音乐播放器，基于 .NET 10、WPF 和 BASS。内置 B 站音�
 ~~~powershell
 dotnet build CloudLitePlayer/CloudLitePlayer.csproj -c Release
 dotnet run --project CloudLitePlayer/CloudLitePlayer.csproj -c Release
-dotnet publish CloudLitePlayer/CloudLitePlayer.csproj -c Release -p:PublishProfile=WindowsPortable -o artifacts/win-x64-portable
 .\packaging\Build-Setup.ps1
 ~~~
 
 安装包脚本在独立目录发布 Windows x64 程序，下载并校验固定版本的 Inno Setup 编译器，输出 `artifacts\DDMusic-Setup-win-x64.exe`。也可通过 `-Compiler` 指定已有的 ISCC.exe 路径。
+
+正式发布时先更新项目中的三段版本号。构建后只需将 `DDMusic-Setup-win-x64.exe` 上传到对应的 GitHub Release（例如 `v1.2.0`）。播放器只接受版本号更高的正式版，下载时核对大小和 GitHub 提供的 SHA-256，安装前再次核对文件摘要和版本号。更新信任此仓库的发布权限。
 
 回归检查见 [tests/README.md](tests/README.md)。
 

@@ -101,7 +101,9 @@ function qqTrack(row) {
         cover: /^[\w-]+$/.test(albumId) ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumId}.jpg` : '',
         types: qualities(['flac24bit', Number(file.size_hires)], ['flac', Number(file.size_flac || row.sizeflac)],
             ['320k', Number(file.size_320mp3 || row.size320)], ['128k', Number(file.size_128mp3 || row.size128)]),
-        extra: { songId: row.id || row.songid, albumId, albumMid: albumId, strMediaMid: file.media_mid || row.media_mid || '' }
+        extra: { songId: row.id || row.songid, albumId, albumMid: albumId, strMediaMid: file.media_mid || row.media_mid || '',
+            albumDate: row.album?.time_public || row.time_public ||
+                (Number(row.pubtime) > 0 && row.pubtime < 4102444800 ? new Date(row.pubtime * 1000).toISOString().slice(0, 10) : '') }
     });
 }
 
@@ -136,7 +138,7 @@ async function fetchCatalogue(url, name, headers, timeout = 8000) {
 
 function results(raw, total, page, size, map) {
     const rows = Array.isArray(raw) ? raw : [];
-    return { tracks: rows.slice(0, size).map(map).filter(Boolean), hasMore: page * size < Number(total) };
+    return { tracks: rows.slice(0, size).map(map).filter(Boolean), hasMore: page * size < Number(total), totalPages: Math.ceil(Number(total) / size) };
 }
 
 const adapters = {
@@ -294,7 +296,33 @@ const chartAdapters = {
     }
 };
 
+// Only the album identifier comes from search. Get every track from the album itself.
+async function qqAlbumPage(mid, begin) {
+    if (!/^[a-zA-Z0-9]{1,40}$/.test(mid)) throw new Error('专辑编号无效');
+    const request = { comm: { ct: 24, cv: 0, format: 'json' }, req_0: {
+        module: 'music.musichallAlbum.AlbumSongList', method: 'GetAlbumSongList',
+        param: { albumMid: mid, begin, num: 60, order: 2 }
+    }};
+    const data = await fetchCatalogue('https://u.y.qq.com/cgi-bin/musicu.fcg?data=' +
+        encodeURIComponent(JSON.stringify(request)), 'QQ 音乐', { Referer: 'https://y.qq.com/' });
+    const album = data.req_0?.data;
+    if (data.req_0?.code !== 0 || album?.albumMid !== mid || !Array.isArray(album.songList))
+        throw new Error('QQ 音乐暂时无法提供这张专辑');
+    const tracks = album.songList.map(item => {
+        const song = item.songInfo || item.track;
+        if (!song) return null;
+        const track = qqTrack(song);
+        if (track) {
+            track.data.albumDisc = Number(song.index_cd) || 0;
+            track.data.albumIndex = Number(song.index_album) || 0;
+        }
+        return track;
+    });
+    return { total: album.totalNum, tracks };
+}
+
 module.exports = {
+    getAlbum: qqAlbumPage,
     getCharts(platform) { return (chartLists[platform] || []).map(([id, name]) => ({ id, name })); },
     async getChart(id, page, platform) {
         if (!chartLists[platform]?.some(([key]) => key === id)) throw new Error('该平台没有此排行榜');

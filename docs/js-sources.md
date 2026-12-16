@@ -17,6 +17,8 @@
 | getLyric(track) | 可选，返回 LRC 字符串或含 lyric、translation 的对象 |
 | searchLyrics(query) | 可选，返回候选数组。每项提供 title、artist、duration、lyric，可附 translation、version |
 
+搜索、排行榜和歌单滚动到底部时会自动请求下一批，返回对象可额外提供正整数 `totalPages`。省略 `hasMore` 时，播放器会用已加载页数和总页数判断能否继续加载。
+
 曲目字段为 id、title、artist、album、duration、artwork、data。id 使用字符串，duration 单位为秒。data 用于保存小型来源元数据。用可选的 `data.qualities` 填写该曲目可切换的档位，格式与插件的 `qualities` 一致。用可选的 `data.artworkHd` 提供播放页的高清封面 HTTPS 地址。插件也可以通过 `data.lyricUrl` 提供当前曲目的 LRC 地址，或用 `data.lyric` 和 `data.translation` 提供歌词全文及译文。把短时效音频地址放在 getMediaSource 的返回值中。音质参数为 null 时由插件选择最高可用档。实际音质已知时可用返回值的 quality 字段报告。
 
 采用异步 Promise 方法。host.request(url, options) 提供公网 HTTPS 请求，返回 status 和 body。支持 GET、HEAD、POST，options 可含 method、headers、body、form、timeout。代理转发支持 Referer、User-Agent、Origin、Accept。每次调用在独立进程执行。脚本的全局变量随此次调用结束释放。可用 [示例音源](../examples/sample-source.js) 检查接口。

@@ -212,9 +212,13 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
-                        <Border x:Name="RowBd" Background="{TemplateBinding Background}" BorderBrush="Transparent" CornerRadius="{x:Static helpers:UiMetrics.RowCorners}" Padding="{x:Static helpers:UiMetrics.TrackPadding}">
-                            <ContentPresenter/>
-                        </Border>
+                        <Grid>
+                            <Border x:Name="RowBd" Background="{TemplateBinding Background}" BorderBrush="Transparent" CornerRadius="{x:Static helpers:UiMetrics.RowCorners}" Padding="{x:Static helpers:UiMetrics.TrackPadding}">
+                                <ContentPresenter/>
+                            </Border>
+                            <Border x:Name="SelectionLine" HorizontalAlignment="Left" Width="2" Margin="0,8"
+                                    Background="{DynamicResource ThemeTrackFillBrush}" Visibility="Collapsed" IsHitTestVisible="False"/>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="RowBd" Property="Background" Value="{DynamicResource ThemeHoverBrush}"/>
@@ -222,6 +226,14 @@
                             <DataTrigger Binding="{Binding IsPlaying}" Value="True">
                                 <Setter TargetName="RowBd" Property="Background" Value="{DynamicResource ThemePlayingBrush}"/>
                             </DataTrigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsSelected" Value="True"/>
+                                    <Condition Property="Tag" Value="track"/>
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="RowBd" Property="Background" Value="{DynamicResource NavigationSelection}"/>
+                                <Setter TargetName="SelectionLine" Property="Visibility" Value="Visible"/>
+                            </MultiTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -297,6 +309,16 @@
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
                 <Border x:Name="SidebarLayoutSpacer" Grid.Column="0" Width="184" IsHitTestVisible="False"/>
+                <Button x:Name="DetailBackButton" Grid.Column="1" Panel.ZIndex="1" Visibility="Collapsed"
+                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="72,12,0,0" Width="32" Height="32"
+                        ToolTip="返回上一级" AutomationProperties.Name="返回上一级" Click="DetailBack_Click"
+                        Style="{StaticResource GhostIconButtonStyle}" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                    <Canvas Width="16" Height="16">
+                        <Path Data="M7.5,2.5 L2,8 L7.5,13.5 M2,8 H14" Stroke="{DynamicResource ThemeIconFill}"
+                              StrokeThickness="{x:Static helpers:UiMetrics.IconStroke}" StrokeStartLineCap="Round"
+                              StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                    </Canvas>
+                </Button>
 
                 <!-- Full-Height Main Content Area (Right edge ALWAYS locked to WindowWidth -> zero overflow, zero snap!) -->
                 <Grid x:Name="MainContentContainer" Grid.Column="1" Margin="-184,0,0,0">
@@ -359,25 +381,34 @@
                                         <RowDefinition Height="Auto"/>
                                     </Grid.RowDefinitions>
 
-                                    <TextBlock x:Name="ViewCategoryBadgeText" Grid.Row="0" Text="歌单" Margin="0,2,0,0"
-                                               FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ThemeButtonText}"/>
+                                    <Grid.Resources>
+                                        <Style x:Key="TrackHeaderCaption" TargetType="TextBlock">
+                                            <Setter Property="FontSize" Value="13.5"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource ThemeTextSecondary}"/>
+                                            <Style.Triggers>
+                                                <Trigger Property="Text" Value="">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </Trigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                        <Style x:Key="TrackHeaderCategory" TargetType="TextBlock">
+                                            <Setter Property="FontSize" Value="12"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource ThemeButtonText}"/>
+                                        </Style>
+                                    </Grid.Resources>
+
+                                    <Button x:Name="AddAlbumButton" Grid.Row="0" HorizontalAlignment="Right" Padding="10,5" Content="全部添加到歌单"
+                                            FontSize="12.5" Visibility="Collapsed" Click="AddAlbum_Click"
+                                            Background="{DynamicResource ThemeSurfaceBrush}" Style="{StaticResource IconButtonStyle}"/>
+                                    <TextBlock x:Name="ViewCategoryBadgeText" Grid.Row="0" HorizontalAlignment="Left" VerticalAlignment="Center" Text="歌单" Margin="0,2,0,0"/>
 
                                     <!-- Title and optional source or status -->
                                     <StackPanel Grid.Row="1" VerticalAlignment="Center" Margin="0,4,0,6">
                                         <TextBlock x:Name="ViewTitleText" Text="探索推荐" FontSize="32" FontWeight="Bold"
                                                    Foreground="{DynamicResource ThemeTextPrimary}" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock x:Name="ViewSubtitleText" Text="" FontSize="13.5"
-                                                   Foreground="{DynamicResource ThemeTextSecondary}" Margin="0,8,0,0" TextTrimming="CharacterEllipsis">
-                                            <TextBlock.Style>
-                                                <Style TargetType="TextBlock">
-                                                    <Style.Triggers>
-                                                        <Trigger Property="Text" Value="">
-                                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                                        </Trigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </TextBlock.Style>
-                                        </TextBlock>
+                                        <TextBlock x:Name="ViewSubtitleText" Style="{StaticResource TrackHeaderCaption}"
+                                                   Margin="0,8,0,0" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
 
                                     <!-- Bottom Action Row + In-Playlist Search Box aligned on the exact same baseline as cover bottom -->
@@ -386,30 +417,53 @@
                                             <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" Orientation="Horizontal">
-                                            <Button x:Name="PlayAllBtn" Style="{StaticResource AccentButtonStyle}" Padding="20,8"
+                                        <Grid.Resources>
+                                            <Thickness x:Key="TrackCaptionInset">0,1,0,-1</Thickness>
+                                            <DataTemplate x:Key="TrackActionCaption">
+                                                <TextBlock Text="{Binding}" Margin="{DynamicResource TrackCaptionInset}"/>
+                                            </DataTemplate>
+                                            <Style x:Key="TrackActionGroup" TargetType="StackPanel">
+                                                <Setter Property="Orientation" Value="Horizontal"/>
+                                                <Setter Property="TextElement.FontSize" Value="13"/>
+                                                <Setter Property="TextElement.FontWeight" Value="SemiBold"/>
+                                            </Style>
+                                        </Grid.Resources>
+                                        <StackPanel x:Name="StandardActions" Grid.Column="0" Style="{StaticResource TrackActionGroup}">
+                                            <Button x:Name="PlayAllBtn" Style="{StaticResource AccentButtonStyle}" Padding="14,8"
                                                     Click="PlayAllBtn_Click">
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="-1,0,1,0">
                                                     <Viewbox Width="11" Height="11" Margin="{x:Static helpers:UiMetrics.IconGap}">
                                                         <Path Data="{StaticResource IconPlayGeometry}" Fill="{DynamicResource ThemeOnAccentBrush}"/>
                                                     </Viewbox>
-                                                    <TextBlock Text="播放全部" FontSize="13" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="播放全部" Margin="{DynamicResource TrackCaptionInset}"/>
                                                 </StackPanel>
                                             </Button>
-                                            <Button Margin="10,0,0,0" Padding="18,8" Background="{DynamicResource ThemeSurfaceBrush}" Foreground="{DynamicResource ThemeButtonText}"
+                                            <Button Margin="8,0,0,0" Padding="12,8" Background="{DynamicResource ThemeSurfaceBrush}" Foreground="{DynamicResource ThemeButtonText}"
                                                     Style="{StaticResource IconButtonStyle}" Click="ShuffleAllBtn_Click">
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <Viewbox Width="13" Height="13" Margin="{x:Static helpers:UiMetrics.IconGap}">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="-1,0,1,0">
+                                                    <Viewbox Width="13" Height="13" Margin="0,-1,7,1">
                                                         <Path Data="{StaticResource IconShuffleGeometry}" Fill="{DynamicResource ThemeIconFill}"/>
                                                     </Viewbox>
-                                                    <TextBlock Text="随机播放" FontSize="13" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="随机播放" Margin="{DynamicResource TrackCaptionInset}"/>
                                                 </StackPanel>
                                             </Button>
-                                            <Button x:Name="MoreResultsBtn" Margin="8,0,0,0" Padding="9,6" Content="加载更多"
-                                                    Visibility="Collapsed" Background="{DynamicResource ThemeSurfaceBrush}" Click="MoreResults_Click" Style="{StaticResource IconButtonStyle}"/>
+                                            <Button x:Name="BatchModeButton" Margin="8,0,0,0" Padding="10,8" Content="多选" ContentTemplate="{StaticResource TrackActionCaption}"
+                                                    ToolTip="多选歌曲，也可按 Ctrl 或 Shift 选择" Click="SelectTracks_Click"
+                                                    Background="{DynamicResource ThemeSurfaceBrush}" Style="{StaticResource IconButtonStyle}"/>
                                             <Button x:Name="LocalPlaylistActionsBtn" Margin="8,0,0,0" Width="34" Height="34" Content="···" FontSize="16"
                                                     ToolTip="歌单选项" AutomationProperties.Name="歌单选项"
                                                     Visibility="Collapsed" Click="LocalPlaylistActions_Click" Style="{StaticResource MoreIconButtonStyle}"/>
+                                        </StackPanel>
+
+                                        <StackPanel x:Name="BatchActions" Grid.Column="0" Style="{StaticResource TrackActionGroup}" Visibility="Collapsed">
+                                            <Button x:Name="AddBatchButton" Click="AddBatch_Click" Style="{StaticResource AccentButtonStyle}"
+                                                    Padding="8,8" IsEnabled="False" Content="添加到歌单" ContentTemplate="{StaticResource TrackActionCaption}"/>
+                                            <Button x:Name="PlayBatchButton" Click="PlayBatch_Click" Style="{StaticResource IconButtonStyle}"
+                                                    Background="{DynamicResource ThemeSurfaceBrush}" Margin="8,0,0,0" Padding="8,8" Content="播放" ToolTip="播放所选歌曲" ContentTemplate="{StaticResource TrackActionCaption}"/>
+                                            <Button x:Name="SelectAllTracksButton" Click="SelectAllTracks_Click" Style="{StaticResource IconButtonStyle}"
+                                                    Background="{DynamicResource ThemeSurfaceBrush}" Margin="8,0,0,0" Padding="7,8" Content="全选" ContentTemplate="{StaticResource TrackActionCaption}"/>
+                                            <Button Click="EndSelection_Click" Style="{StaticResource IconButtonStyle}"
+                                                    Margin="8,0,0,0" Padding="6,8" Content="取消" ToolTip="取消多选 (Esc)" ContentTemplate="{StaticResource TrackActionCaption}"/>
                                         </StackPanel>
 
                                         <!-- In-Playlist Instant Search Box (Same row, right-aligned) -->
@@ -912,7 +966,7 @@
                             </Grid>
                         </Border>
 
-                        <ListBox x:Name="TracksListBox" Grid.Row="2"
+                        <ListBox x:Name="TracksListBox" Grid.Row="2" SelectionMode="Extended" SelectionChanged="TrackSelection_Changed"
                                  Margin="{x:Static helpers:UiMetrics.TrackListInset}"
                                  Background="Transparent" BorderThickness="0" Padding="0"
                                  VirtualizingPanel.IsVirtualizing="True"
@@ -922,8 +976,12 @@
                                  VirtualizingPanel.CacheLengthUnit="Page"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                  ScrollViewer.CanContentScroll="True"
-                                 ItemContainerStyle="{StaticResource TrackListItemStyle}"
                                  MouseDoubleClick="TracksListBox_MouseDoubleClick">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem" BasedOn="{StaticResource TrackListItemStyle}">
+                                    <Setter Property="Tag" Value="track"/>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
                             <ListBox.RenderTransform>
                                 <TranslateTransform x:Name="TracksListTranslate" Y="0"/>
                             </ListBox.RenderTransform>
@@ -1160,11 +1218,15 @@
                                         </ItemsControl>
                                         <TextBlock x:Name="TrackRowAlbum" Grid.Column="3" Text="{Binding Album}" FontSize="13"
                                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,14,0"
-                                                   Cursor="Hand" ToolTip="点击查看专辑详情" Tag="{Binding}">
+                                                   Cursor="Hand" Tag="{Binding}" PreviewMouseLeftButtonDown="AlbumPressed" MouseLeftButtonUp="Album_Click">
                                             <TextBlock.Style>
                                                 <Style TargetType="TextBlock">
                                                     <Setter Property="Foreground" Value="{DynamicResource ThemeTextSecondary}"/>
+                                                    <Setter Property="ToolTip" Value="点击查看专辑详情"/>
                                                     <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Source}" Value="Bilibili">
+                                                            <Setter Property="ToolTip" Value="点击查看合集"/>
+                                                        </DataTrigger>
                                                         <Trigger Property="IsMouseOver" Value="True">
                                                             <Setter Property="Foreground" Value="{DynamicResource ThemeTextPrimary}"/>
                                                             <Setter Property="TextDecorations" Value="Underline"/>
@@ -2475,7 +2537,7 @@
                             </ItemsControl>
                             <TextBlock x:Name="BigAlbumText" Text="" FontSize="12.5" Margin="0,3,0,0" TextAlignment="Center"
                                        TextTrimming="CharacterEllipsis" Cursor="Hand" Visibility="Collapsed"
-                                       ToolTip="点击查看专辑详情">
+                                       ToolTip="点击查看专辑详情" PreviewMouseLeftButtonDown="AlbumPressed" MouseLeftButtonUp="Album_Click">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
                                         <Setter Property="Foreground" Value="#B8FFFFFF"/>
@@ -3173,6 +3235,24 @@
                                         <Button x:Name="ManageSourcesButton" Grid.Column="1" Content="管理 JS 音源" VerticalAlignment="Center" Padding="12,5"
                                                 Background="{DynamicResource ThemeSurfaceBrush}"
                                                 Style="{StaticResource IconButtonStyle}" Click="ManageSources_Click"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <TextBlock Text="关于" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextPrimary}" Margin="4,14,0,8"/>
+                            <Border Style="{StaticResource SettingsSection}" Margin="0,0,0,4">
+                                <StackPanel>
+                                    <Grid>
+                                        <TextBlock Text="{x:Static app:AppInfo.VersionLabel}" FontSize="13" VerticalAlignment="Center"/>
+                                        <Button x:Name="CheckUpdateButton" Content="检查更新" HorizontalAlignment="Right" Padding="12,5"
+                                                Background="{DynamicResource ThemeSurfaceBrush}"
+                                                Style="{StaticResource IconButtonStyle}" Click="CheckUpdate_Click"/>
+                                    </Grid>
+                                    <Border Height="1" Background="{DynamicResource ThemeBorderBrush}" Margin="0,10"/>
+                                    <Grid>
+                                        <TextBlock Text="启动时自动检查更新" FontSize="13" VerticalAlignment="Center"/>
+                                        <CheckBox x:Name="AutoUpdateToggle" HorizontalAlignment="Right" Style="{StaticResource MinimalToggleSwitchStyle}"
+                                                  Click="AutoUpdateToggle_Click"/>
                                     </Grid>
                                 </StackPanel>
                             </Border>

@@ -33,7 +33,7 @@ internal interface IMusicProvider
 
 internal sealed record QualityOption(string Id, string Name);
 internal sealed record MusicChart(string Id, string Name);
-internal sealed record TrackPage(List<TrackItem> Tracks, bool HasMore, string? Title = null);
+internal sealed record TrackPage(List<TrackItem> Tracks, bool HasMore, string? Title = null, int? TotalPages = null);
 internal sealed record MediaStream(string? Url, string? ActualQuality = null, string? Error = null,
     IReadOnlyDictionary<string, string>? Headers = null, DateTimeOffset? Expires = null,
     IReadOnlyList<string>? BackupUrls = null, bool BilibiliCdn = false, string? LxPlatform = null);
@@ -43,10 +43,10 @@ internal static class MediaIdentity
     public const string Bilibili = "bilibili";
     public const string Local = "local:files";
     public const string DefaultQuality = "auto";
-    public static readonly bool IsPortable = File.Exists(Path.Combine(AppContext.BaseDirectory, "portable.flag"));
-    public static readonly string DataDirectory = IsPortable ? Path.Combine(AppContext.BaseDirectory, "Data") : Path.Combine(
+    public static readonly bool IsInstalled = File.Exists(Path.Combine(AppContext.BaseDirectory, "installed.flag"));
+    public static readonly string DataDirectory = IsInstalled ? Path.Combine(AppContext.BaseDirectory, "Data") : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppInfo.Id, "Sources");
-    public static readonly string AudioCacheDirectory = IsPortable ? Path.Combine(DataDirectory, "audio-cache") :
+    public static readonly string AudioCacheDirectory = IsInstalled ? Path.Combine(DataDirectory, "audio-cache") :
         Path.Combine(Path.GetTempPath(), AppInfo.Id + "Audio");
 
     // The queue and the native playback callbacks already use a numeric ID. Derive it from the full source identity.

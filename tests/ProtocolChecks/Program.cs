@@ -10,23 +10,49 @@ using CloudLitePlayer.Models;
 using CloudLitePlayer.Services;
 using ManagedBass;
 
-if (args.Contains("--portable-paths", StringComparer.Ordinal))
+if (args.Contains("--installed-paths", StringComparer.Ordinal))
 {
     string root = Path.Combine(AppContext.BaseDirectory, "Data");
-    Check(MediaIdentity.IsPortable && MediaIdentity.DataDirectory == root &&
-          MediaIdentity.AudioCacheDirectory == Path.Combine(root, "audio-cache"), "portable data and audio buffer paths stay beside the executable");
+    Check(MediaIdentity.IsInstalled && MediaIdentity.DataDirectory == root &&
+          MediaIdentity.AudioCacheDirectory == Path.Combine(root, "audio-cache"), "installed data and audio buffer paths stay beside the executable");
     using var libraryCheck = new LocalLibrary();
     using var coverCheck = new ImageCacheService();
     libraryCheck.Playlists();
     AppSettingsService.Save(new AppSettings { CoverCacheLimitMB = 325 });
     Check(AppSettingsService.Load().CoverCacheLimitMB == 325, "custom cover cap persists in app-local settings");
     Check(File.Exists(Path.Combine(root, "library.db")) && File.Exists(Path.Combine(root, "settings.json")) &&
-          Directory.Exists(Path.Combine(root, "covers")), "portable library, settings, and cover cache initialize under Data");
+          Directory.Exists(Path.Combine(root, "covers")), "installed library, settings, and cover cache initialize under Data");
     return;
 }
 
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
 var ct = timeout.Token;
+if (args is ["--update-stage", var package])
+{
+    await UpdateChecks.StageAsync(package, ct);
+    return;
+}
+if (args is ["--update-live"])
+{
+    var release = await UpdateService.Shared.CheckAsync(ct);
+    Console.WriteLine($"Installed v{AppSettings.CurrentAppVersion}, newer stable version: {release?.Version.ToString() ?? "none"}");
+    return;
+}
+await UpdateChecks.RunAsync(Check, ct);
+if (args.Contains("--collection-live"))
+{
+    using var collectionClient = new BilibiliApiClient();
+    var collection = await collectionClient.GetCollectionAsync("BV16VUTz4E5g", false, ct);
+    Check(collection.Key == "season_1938619" && collection.Tracks.Count >= 2 &&
+        collection.Tracks.Any(t => t.ExternalId == "BV16VUTz4E5g") &&
+        collection.Tracks.All(t => t.Source == MusicSource.Bilibili && t.Name.Length > 0 && t.BilibiliCid > 0) &&
+        collection.Tracks.Select(t => t.ItemId).Distinct().Count() == collection.Tracks.Count,
+        $"live Bilibili collection preserves video identities and CIDs ({collection.Tracks.Count} tracks)");
+    return;
+}
+BilibiliCollectionChecks.Run(Check);
+await AlbumChecks.RunAsync(args.Contains("--album-live"), Check, ct);
+if (args.Contains("--album-live")) return;
 await PlaylistExchangeChecks.Run(Check);
 await PlatformSelectionChecks.RunAsync(Check, ct);
 await LyricChecks.RunAsync(args, Check, ct);

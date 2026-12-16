@@ -7,7 +7,11 @@ namespace CloudLitePlayer.Services;
 
 public class AppSettings
 {
-    public const string CurrentAppVersion = "1.1.0";
+    public static string CurrentAppVersion => AppInfo.Version;
+    public bool CheckUpdatesAtStartup { get; set; } = true;
+    public DateOnly? LastUpdateCheck { get; set; }
+    public string IgnoredUpdateVersion { get; set; } = "";
+    public bool RemindUpdateOnNextStart { get; set; }
 
     public string LastSeenVersion { get; set; } = string.Empty;
     // "CinematicCover"（流光氛围）或 "DominantBlur"（主色纯晕）
