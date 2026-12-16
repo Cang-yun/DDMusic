@@ -142,18 +142,26 @@ public partial class MainWindow
         public bool HasMore;
     }
 
+    private static bool CanMatchPlatform(TrackItem song) =>
+        song.Source != MusicSource.Bilibili && song.ProviderId != MediaIdentity.Bilibili;
+
+    private bool IsMatchSourceEnabled(MatchSource source) => _scripts.MatchSources(pinResolver: true)
+        .Any(s => s.Provider.Id == source.Provider.Id && s.Resolver == source.Resolver);
+
     // Local matches come exclusively from folders already registered on this computer.
     // A portable file cannot nominate executable code, a stream URL, or a filesystem path.
     private async IAsyncEnumerable<TrackItem> CandidatesAsync(TrackItem original, MatchSearch status,
         [EnumeratorCancellation] CancellationToken ct, string? manualQuery = null, MatchSource? only = null)
     {
         bool manual = manualQuery != null;
-        if (original.Source == MusicSource.Bilibili && !manual) yield break;
+        if (!CanMatchPlatform(original)) yield break;
+        if (only != null && !IsMatchSourceEnabled(only)) yield break;
         int revision = _matchRevision;
         string query = manualQuery ?? $"{original.Name} {original.Artists}".Trim();
         var seen = new HashSet<(long, string?)>();
         bool Eligible(TrackItem candidate) =>
-            (!SongIdentity.Same(original, candidate) || candidate.ResolverId != original.ResolverId || manual) &&
+            (!SongIdentity.Same(original, candidate) || candidate.ResolverId != original.ResolverId || manual ||
+                only != null && original.IsUnavailable) &&
             (manual || SongIdentity.Match(original, candidate) >= 95) && seen.Add((candidate.Id, candidate.ResolverId));
 
         if (only == null)
@@ -213,24 +221,33 @@ public partial class MainWindow
 
     // Explicit replacements stay on the chosen script/platform, even if other catalogues
     // have a closer match. Only remove a row once the permanent library write succeeds.
-    internal async Task ReplaceMatchesAsync(List<TrackItem> remaining, MatchSource source,
+    internal async Task<int> ReplaceMatchesAsync(List<TrackItem> remaining, MatchSource source,
         Action<int, TrackItem> progress, CancellationToken ct)
     {
-        int revision = _matchRevision, done = 0;
+        int revision = _matchRevision, done = 0, alreadyMatched = 0;
         foreach (var song in remaining.ToArray())
         {
             ct.ThrowIfCancellationRequested();
-            if (revision != _matchRevision) return;
+            if (!CanMatchPlatform(song)) continue;
+            if (revision != _matchRevision || !IsMatchSourceEnabled(source)) break;
             progress(++done, song);
+            if (!song.IsUnavailable && song.ProviderId == source.Provider.Id &&
+                (song.ResolverId == null || song.ResolverId == source.Resolver))
+            {
+                remaining.Remove(song);
+                alreadyMatched++;
+                continue;
+            }
             if (BusyWith(song)) continue;
             await foreach (var candidate in CandidatesAsync(song, new(), ct, only: source))
             {
                 ct.ThrowIfCancellationRequested();
-                if (revision == _matchRevision && !BusyWith(song) && ApplyRepair(song, candidate))
+                if (revision == _matchRevision && IsMatchSourceEnabled(source) && !BusyWith(song) && ApplyRepair(song, candidate))
                     remaining.Remove(song);
                 break;
             }
         }
+        return alreadyMatched;
     }
 
     private bool BusyWith(TrackItem t) => _player.CurrentTrack is { } current && SongIdentity.Same(current, t) &&

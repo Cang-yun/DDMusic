@@ -22,7 +22,7 @@ public partial class MainWindow
         catch (Exception ex) { ShowToast(ex.Message); }
     }
 
-    private Task OpenRepairAsync(List<TrackItem> failed)
+    private Task OpenRepairAsync(List<TrackItem> failed, MatchSource? only = null)
     {
         _playlistCheck?.Cancel();
         var dialog = new PlayerDialog("重新匹配音源", 568) { Owner = this };
@@ -30,7 +30,12 @@ public partial class MainWindow
         var target = PlayerDialog.Action("");
         target.HorizontalContentAlignment = HorizontalAlignment.Left;
         target.Margin = new(0, 0, 8, 0);
-        var replaceAll = PlayerDialog.Action("一键替换");
+        var replaceAll = PlayerDialog.Action("一键匹配");
+        if (!remaining.Any(CanMatchPlatform))
+        {
+            replaceAll.Visibility = Visibility.Collapsed;
+            target.Margin = new(0);
+        }
         replaceAll.Width = 72;
         replaceAll.Padding = new(6, 0, 6, 0);
         DockPanel.SetDock(replaceAll, Dock.Right);
@@ -83,6 +88,7 @@ public partial class MainWindow
         void LoadTarget()
         {
             var track = remaining[index];
+            dialog.Title = only == null ? "重新匹配音源" : $"手动匹配 · {only.Provider.Name}";
             target.Content = new TextBlock
             {
                 Text = $"{index + 1} / {remaining.Count}    {track.Name}   ·   {track.Artists}    {track.DurationText}",
@@ -128,7 +134,7 @@ public partial class MainWindow
             }
             try
             {
-                if (song.Source == MusicSource.Bilibili)
+                if (!CanMatchPlatform(song))
                 {
                     var data = await _bilibili.SearchAsync(term, page, ct);
                     ct.ThrowIfCancellationRequested();
@@ -138,7 +144,7 @@ public partial class MainWindow
                 else
                 {
                     var state = new MatchSearch { Page = page };
-                    await foreach (var candidate in CandidatesAsync(song, state, ct, term)) Add(candidate);
+                    await foreach (var candidate in CandidatesAsync(song, state, ct, term, only)) Add(candidate);
                     ct.ThrowIfCancellationRequested();
                     nextPage = state.HasMore ? page + 1 : 0;
                 }
@@ -208,39 +214,28 @@ public partial class MainWindow
             catch (Exception ex) { info.Text = ex.Message; }
             finally { if (saving && !ct.IsCancellationRequested) SetSaving(false); }
         };
-        replaceAll.Click += async (_, _) =>
+        replaceAll.Click += (_, _) =>
         {
             if (saving || ct.IsCancellationRequested) return;
-            if (remaining.All(t => t.Source == MusicSource.Bilibili))
-            {
-                searchRequest?.Cancel();
-                info.Text = "B 站歌曲请手动选择视频版本";
-                return;
-            }
-            var platforms = _scripts.MatchSources(pinResolver: true).ToList();
-            if (platforms.Count == 0)
+            if (!_scripts.MatchSources(pinResolver: true).Any())
             {
                 searchRequest?.Cancel();
                 info.Text = "请先在 JS 音源中启用可搜索的平台";
                 return;
             }
-            MatchSource? chosen = null;
-            var picker = CreateReplacementPicker(platforms, source => chosen = source);
-            picker.Owner = dialog;
-            if (picker.ShowDialog() != true || chosen == null || ct.IsCancellationRequested) return;
-
-            SetSaving(true);
-            int total = remaining.Count;
             var current = remaining[index];
+            SetSaving(true);
             try
             {
-                await ReplaceMatchesAsync(remaining, chosen, (done, song) =>
-                    info.Text = $"正在匹配 {done} / {total}   ·   {chosen.Provider.Name}   ·   {song.Name}", ct);
-                ct.ThrowIfCancellationRequested();
-                ShowReplacementResult(dialog, total - remaining.Count, remaining.Count);
-                if (remaining.Count == 0) { dialog.DialogResult = true; return; }
+                var result = PickAndMatch(dialog, remaining, "一键匹配", allowManual: false);
+                if (ct.IsCancellationRequested) return;
+                if (remaining.Count == 0 || result.Source != null && !result.Manual)
+                {
+                    dialog.DialogResult = true;
+                    return;
+                }
+                if (result.Source != null) only = result.Source;
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             catch (Exception ex) { ShowToast(ex.Message); }
             finally
             {
@@ -259,9 +254,84 @@ public partial class MainWindow
         return Task.CompletedTask;
     }
 
-    private PlayerDialog CreateReplacementPicker(List<MatchSource> sources, Action<MatchSource> select)
+    private (bool Manual, MatchSource? Source) PickAndMatch(Window owner, List<TrackItem> remaining,
+        string title, bool allowManual)
     {
-        var picker = new PlayerDialog("选择替换平台", 424);
+        var sources = _scripts.MatchSources(pinResolver: true).ToList();
+        if (sources.Count == 0)
+        {
+            if (!allowManual) ShowToast("请先在 JS 音源中启用可搜索的平台");
+            return (allowManual, null);
+        }
+        var picker = new PlayerDialog(title, 444) { Owner = owner };
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_libraryLifetime.Token);
+        var ct = lifetime.Token;
+        picker.Closing += (_, _) => lifetime.Cancel();
+        MatchSource? chosen = null;
+        int total = remaining.Count;
+        var manual = PlayerDialog.Action("手动匹配");
+        manual.Click += (_, _) => picker.DialogResult = true;
+        var options = new StackPanel();
+        options.Children.Add(new TextBlock
+        {
+            Text = $"选择平台，一键匹配 {total} 首歌曲", Margin = new(0, 0, 0, 14)
+        });
+        options.Children.Add(PlatformChoices(sources, Start));
+        if (allowManual)
+        {
+            var footer = DialogActions(manual);
+            footer.Margin = new(0, 18, 0, 0);
+            options.Children.Add(footer);
+        }
+        picker.SetBody(options);
+        bool review = picker.ShowDialog() == true;
+        return (review, chosen);
+
+        async void Start(MatchSource source)
+        {
+            if (chosen != null || ct.IsCancellationRequested) return;
+            chosen = source;
+            var status = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, Margin = new(0, 0, 0, 16) };
+            var stop = PlayerDialog.Action("停止");
+            stop.Click += (_, _) => picker.Close();
+            picker.Title = $"正在匹配 · {source.Provider.Name}";
+            var actions = DialogActions(stop);
+            picker.SetBody(new StackPanel { Children = { status, actions } });
+            try
+            {
+                int skipped = await ReplaceMatchesAsync(remaining, source, (index, song) =>
+                    status.Text = $"{index} / {total}    {song.Name}   ·   {song.Artists}", ct);
+                if (ct.IsCancellationRequested) return;
+                picker.Title = "匹配完成";
+                int changed = total - remaining.Count - skipped;
+                status.Text = $"已替换 {changed} 首" + (skipped == 0 ? "" : $"，已在该平台 {skipped} 首") +
+                    (remaining.Count == 0 ? "。" : $"，剩余 {remaining.Count} 首需要手动选择。");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                if (ct.IsCancellationRequested) return;
+                picker.Title = "匹配中断";
+                status.Text = ex.Message;
+            }
+            status.TextWrapping = TextWrapping.Wrap;
+            var done = PlayerDialog.Action("完成", true);
+            done.IsDefault = true;
+            done.Click += (_, _) => picker.Close();
+            actions.Children.Clear();
+            if (remaining.Count > 0)
+            {
+                var reviewButton = PlayerDialog.Action("手动选择");
+                reviewButton.Click += (_, _) => picker.DialogResult = true;
+                actions.Children.Add(reviewButton);
+            }
+            done.Margin = new(8, 0, 0, 0);
+            actions.Children.Add(done);
+        }
+    }
+
+    private ScrollViewer PlatformChoices(List<MatchSource> sources, Action<MatchSource> select)
+    {
         var body = new StackPanel();
         foreach (var group in sources.GroupBy(source => source.Resolver))
         {
@@ -276,41 +346,15 @@ public partial class MainWindow
             {
                 var button = PlayerDialog.Action(source.Provider.Name);
                 button.Margin = new(4, 8, 4, 0);
-                button.Click += (_, _) =>
-                {
-                    select(source);
-                    picker.DialogResult = true;
-                };
+                button.Click += (_, _) => select(source);
                 buttons.Children.Add(button);
             }
             body.Children.Add(buttons);
         }
-        picker.SetBody(new ScrollViewer
+        return new ScrollViewer
         {
             MaxHeight = 290, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body
-        });
-        return picker;
-    }
-
-    private static void ShowReplacementResult(PlayerDialog owner, int replaced, int left)
-    {
-        var result = new PlayerDialog("一键替换完成", 406) { Owner = owner };
-        var ok = PlayerDialog.Action("确定", true);
-        ok.IsDefault = true;
-        ok.Click += (_, _) => result.DialogResult = true;
-        result.SetBody(new StackPanel
-        {
-            Children =
-            {
-                new TextBlock
-                {
-                    Text = $"已一键替换 {replaced} 首，剩余 {left} 首需要手动选择。",
-                    TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 16)
-                },
-                DialogActions(ok)
-            }
-        });
-        result.ShowDialog();
+        };
     }
 
     private async Task AuditionAsync(TrackItem track, CancellationToken ct)

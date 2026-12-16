@@ -41,9 +41,15 @@ internal static class PlatformSelectionChecks
             check(scripts.MatchSources().Select(s => (s.Provider.CataloguePlatform, s.Resolver))
                     .SequenceEqual([("kg", (string?)null), ("tx", other.Id)]),
                 "repair and imports only match selected searchable platforms on each active or alternate script");
+            check(scripts.MatchSources(pinResolver: true).Select(s => (s.Provider.CataloguePlatform, s.Resolver))
+                    .SequenceEqual([("kg", first.Id)]),
+                "the platform picker includes only checked searchable platforms from the current resolver");
             check(scripts.ForTrack(new TrackItem { ProviderId = kw.Id, Source = MusicSource.Script }) != null,
                 "unchecking a platform alone does not invalidate saved songs");
             scripts.ActiveLxResolverId = other.Id;
+            check(scripts.MatchSources(pinResolver: true).Select(s => (s.Provider.CataloguePlatform, s.Resolver))
+                    .SequenceEqual([("tx", other.Id)]),
+                "changing current resolver also changes explicit playlist matching targets");
             check(scripts.EnabledLxPlatforms().SequenceEqual(["tx"]) &&
                   scripts.MatchSources().Select(s => (s.Provider.CataloguePlatform, s.Resolver))
                       .SequenceEqual([("tx", (string?)null), ("kg", first.Id)]),

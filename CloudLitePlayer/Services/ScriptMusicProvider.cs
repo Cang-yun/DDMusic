@@ -209,6 +209,9 @@ internal sealed class ScriptRegistry
     {
         foreach (var provider in Providers().Where(p => p.CanSearch && p.CataloguePlatform != "qs"))
             yield return new(provider, pinResolver && provider.CataloguePlatform != null ? ActiveLxResolver?.Id : null);
+        // An explicit platform choice follows the search menu. Only background matching
+        // may fall back to other enabled resolvers.
+        if (pinResolver) yield break;
         foreach (var resolver in Plugins.Where(p => p.Enabled && p.Lx && p != ActiveLxResolver))
             foreach (string platform in resolver.SelectedLxPlatforms)
                 if (platform != "qs" && Catalogues.TryGetValue(platform, out var catalogue))

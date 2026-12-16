@@ -82,8 +82,6 @@ public partial class MainWindow
                 MenuAction(menu, $"打开 {provider.Name} 歌单…", () => OpenPluginPlaylistAsync(provider));
         }
         MenuDivider(menu);
-        MenuAction(menu, "搜索专辑…", () => OpenAlbumAsync(null));
-        MenuDivider(menu);
         MenuAction(menu, "管理 JS 音源…", () => { OpenSourceSettings(fromPreferences: false); return Task.CompletedTask; });
         ShowMenu(menu);
     }

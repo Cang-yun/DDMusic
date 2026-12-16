@@ -40,13 +40,34 @@ public partial class MainWindow
     private void AddPlaylistTools(Panel menu, long id)
     {
         var list = _createdPlaylists.First(p => p.Id == id);
-        var failed = _library.Tracks(id).Where(t => t.IsUnavailable).ToList();
-        if (failed.Count != 0)
-            MenuAction(menu, $"修复失效歌曲（{failed.Count}）…", () => OpenRepairAsync(failed));
+        var tracks = PlatformMatchTargets(id, failedOnly: false);
+        int failed = tracks.Count(t => t.IsUnavailable);
+        MenuAction(menu, "一键切换音源…", () => MatchPlaylistAsync(id, failedOnly: false), isEnabled: tracks.Count > 0);
+        if (failed != 0)
+            MenuAction(menu, $"修复失效歌曲（{failed}）…", () => MatchPlaylistAsync(id, failedOnly: true));
         MenuDivider(menu);
         MenuAction(menu, "导入歌单…", ImportPlaylistsAsync);
         MenuAction(menu, "导出歌单…", () => ExportPlaylistsAsync([list]));
         MenuAction(menu, "导出全部歌单…", () => ExportPlaylistsAsync(_createdPlaylists.ToList()));
+    }
+
+    private List<TrackItem> PlatformMatchTargets(long id, bool failedOnly) =>
+        _library.Tracks(id).Where(t => CanMatchPlatform(t) && (!failedOnly || t.IsUnavailable)).ToList();
+
+    private Task MatchPlaylistAsync(long id, bool failedOnly)
+    {
+        // The passive check may have finished while the menu was open.
+        _playlistCheck?.Cancel();
+        var remaining = PlatformMatchTargets(id, failedOnly);
+        if (remaining.Count == 0)
+        {
+            ShowToast(failedOnly ? "没有需要修复的歌曲" : "没有可切换音源的歌曲");
+            return Task.CompletedTask;
+        }
+        var result = PickAndMatch(this, remaining, failedOnly ? "修复失效歌曲" : "一键切换音源", failedOnly);
+        return result.Manual && remaining.Count > 0
+            ? OpenRepairAsync(remaining, result.Source)
+            : Task.CompletedTask;
     }
 
     private async Task ExportPlaylistsAsync(List<PlaylistItem> lists)

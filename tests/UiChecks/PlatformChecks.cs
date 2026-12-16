@@ -55,6 +55,8 @@ internal static partial class Program
         Call(window, "RefreshSourceButton");
         anchor.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var choices = menu.Children.OfType<Button>().Select(AutomationProperties.GetName).ToList();
+        Check(!choices.Any(text => text.StartsWith("搜索专辑")) && choices.Contains("管理 JS 音源…"),
+            "the source menu offers source management without a separate album search action");
         Check(picker.SelectedCount.Text == "已选 2 / 6" && choices.Contains("酷狗") && choices.Contains("酷我") &&
             !choices.Intersect(["网易云","QQ 音乐","汽水（链接）","咪咕"]).Any() &&
             settings.BrowseProvider == registry.FindCatalogue("kg")!.Id,
@@ -63,6 +65,14 @@ internal static partial class Program
         var pins = registry.MatchSources(pinResolver: true).Where(s => s.Resolver == plugin.Id).ToArray();
         Check(pins.Select(s => s.Provider.Name).SequenceEqual(["酷狗", "酷我"]),
             "explicit replacement choices pin the selected resolver");
+        MatchSource? chosen = null;
+        var platforms = (ScrollViewer)typeof(MainWindow).GetMethod("PlatformChoices", InstanceMembers)!
+            .Invoke(window, [pins.ToList(), (Action<MatchSource>)(s => chosen = s)])!;
+        var grid = ((Panel)platforms.Content).Children.OfType<UniformGrid>().Single();
+        var targets = grid.Children.OfType<Button>().ToArray();
+        targets[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(targets.Select(t => t.Content).SequenceEqual(["酷狗", "酷我"]) && chosen == pins[1],
+            "the shared switch and repair picker invokes only the selected platform and resolver");
         picker.ToggleAll.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         registry.SetSelectedLxPlatforms(plugin.Id, picker.SelectedPlatforms);
 
@@ -116,5 +126,59 @@ internal static partial class Program
         cancellation.Cancel();
         var stopped = window.ReplaceMatchesAsync(remaining, selected, (_, _) => { }, cancellation.Token);
         Check(stopped.IsCanceled && remaining.Count == 3, "closing a batch cannot advance to another song");
+
+        long mixed = library.Create("整单切换"), other = library.Create("共享同一首");
+        var healthy = new TrackItem
+        {
+            ProviderId = "previous", ItemId = "recording", Id = MediaIdentity.ToQueueId("previous", "recording"),
+            Name = "新歌", Artists = "甲", Source = MusicSource.Script, DurationMs = 200000
+        };
+        var missing = saved[1];
+        library.Add(mixed, healthy);
+        library.Add(mixed, missing);
+        library.Add(other, healthy);
+        Call(window, "RefreshLocalPlaylists");
+        var tools = new StackPanel();
+        Call(window, "AddPlaylistTools", tools, mixed);
+        var labels = tools.Children.OfType<Button>().Select(AutomationProperties.GetName).ToArray();
+        Check(labels.Contains("一键切换音源…") && labels.Contains("修复失效歌曲（1）…") && labels.Contains("导出歌单…"),
+            "playlist actions expose full-list switching separately from the failed subset");
+        var sourceOnly = library.Tracks(mixed);
+        var switching = window.ReplaceMatchesAsync(sourceOnly, selected, (_, _) => { }, CancellationToken.None);
+        PumpUntil(() => switching.IsCompleted);
+        Check(switching.GetAwaiter().GetResult() == 0 && sourceOnly.Count == 1 && sourceOnly[0].IsUnavailable &&
+              library.Tracks(other).Single().ProviderId == "chosen" &&
+              library.Tracks(mixed).Select(t => t.ItemId).SequenceEqual(["right", missing.ItemId]),
+            "playlist switching also changes healthy songs in every shared playlist and keeps unmatched rows in place");
+
+        var already = library.Tracks(other);
+        probes = stub.Requests;
+        var repeat = window.ReplaceMatchesAsync(already, selected, (_, _) => { }, CancellationToken.None);
+        Check(repeat.GetAwaiter().GetResult() == 1 && already.Count == 0 && stub.Requests == probes,
+            "a healthy song already on the chosen platform is skipped without a network probe");
+        var failed = library.Tracks(other);
+        library.SetIssue(failed[0], "失效");
+        var retry = window.ReplaceMatchesAsync(failed, selected, (_, _) => { }, CancellationToken.None);
+        PumpUntil(() => retry.IsCompleted);
+        Check(retry.GetAwaiter().GetResult() == 0 && failed.Count == 0 && stub.Requests == probes + 1 &&
+              !library.Tracks(other).Single().IsUnavailable,
+            "an unavailable item on the target platform is revalidated even when its ID is unchanged");
+
+        var video = new SharedSong("甲《新歌》", "甲", "", 200000,
+            new("BV1AbCde1234", 3, 789, "甲《新歌》", "")).ToTrack();
+        library.Add(mixed, video);
+        library.SetIssue(video, "失效");
+        List<TrackItem> Targets(bool failedOnly) => (List<TrackItem>)typeof(MainWindow)
+            .GetMethod("PlatformMatchTargets", InstanceMembers)!.Invoke(window, [mixed, failedOnly])!;
+        Check(Targets(false).Select(t => t.ItemId).SequenceEqual(["right", missing.ItemId]) &&
+              Targets(true).Select(t => t.ItemId).SequenceEqual([missing.ItemId]),
+            "both full-list switching and failed-only matching exclude Bilibili from counts and manual review");
+        var videoRows = new List<TrackItem> { video };
+        probes = stub.Requests;
+        var videoSwitch = window.ReplaceMatchesAsync(videoRows, selected, (_, _) => throw new Exception("video entered batch"), CancellationToken.None);
+        PumpUntil(() => videoSwitch.IsCompleted);
+        Check(videoSwitch.GetAwaiter().GetResult() == 0 && stub.Requests == probes &&
+              library.Tracks(mixed).Last() is { Source: MusicSource.Bilibili, BilibiliCid: 789, BilibiliPage: 3, IsUnavailable: true },
+            "even a direct batch call never searches, probes or replaces a Bilibili video");
     }
 }
