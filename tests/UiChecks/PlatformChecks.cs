@@ -1,4 +1,6 @@
 using System.IO;
+using System.Diagnostics;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -105,7 +107,8 @@ internal static partial class Program
             """);
         var add = registry.ImportAsync(script, CancellationToken.None);
         PumpUntil(() => add.IsCompleted);
-        var selected = registry.MatchSources(true).Single(s => s.Provider.Id == add.GetAwaiter().GetResult().Id);
+        registry.SetEnabled(add.GetAwaiter().GetResult(), true);
+        var selected = registry.MatchSources(true).Single(s => s.Provider.Id == "chosen");
         List<SharedSong> songs = [
             new("新歌", "甲", "", 200000, Lyrics: new SharedLyrics("[00:00.00]bound", "", 555)),
             new("同名", "甲", "", 200000), new("没有这首", "某人", "", 200000), new("无法播放", "甲", "", 200000)
@@ -180,5 +183,83 @@ internal static partial class Program
         Check(videoSwitch.GetAwaiter().GetResult() == 0 && stub.Requests == probes &&
               library.Tracks(mixed).Last() is { Source: MusicSource.Bilibili, BilibiliCid: 789, BilibiliPage: 3, IsUnavailable: true },
             "even a direct batch call never searches, probes or replaces a Bilibili video");
+
+        var scheduling = CheckRepairSchedulingAsync(window, library, directory, stub);
+        PumpUntil(() => scheduling.IsCompleted);
+        scheduling.GetAwaiter().GetResult();
+    }
+
+    private static async Task CheckRepairSchedulingAsync(MainWindow window, LocalLibrary library, string directory, AudioProbeStub http)
+    {
+        Check(MainWindow.ShouldRefreshSource("链接已过期", true) && MainWindow.ShouldRefreshSource("网络请求失败", false) &&
+              !MainWindow.ShouldRefreshSource("HTTP 404", false) && !MainWindow.ShouldRefreshSource("HTTP 429", true),
+            "avoid retrying definitive errors and rate limits");
+        var requests = new SharedRequests<int, int>();
+        var result = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int starts = 0;
+        CancellationToken shared = default;
+        Task<int> Start(CancellationToken token) { starts++; shared = token; return result.Task; }
+        using var cancel = new CancellationTokenSource();
+        var first = requests.RunAsync(1, Start, cancel.Token);
+        var second = requests.RunAsync(1, Start, default);
+        cancel.Cancel();
+        try { await first; throw new Exception("cancellation ignored"); }
+        catch (OperationCanceledException) { }
+        result.SetResult(42);
+        Check(await second == 42 && starts == 1 && !shared.IsCancellationRequested,
+            "a cancelled subscriber does not interrupt another subscriber");
+
+        string scripts = Directory.CreateDirectory(Path.Combine(directory, "scheduling")).FullName;
+        File.WriteAllText(Path.Combine(scripts, "limit.js"), "// stub");
+        var watch = Stopwatch.StartNew();
+        int active = 0, peak = 0, searches = 0, links = 0;
+        long backoff = 0;
+        bool limit = true;
+        var registry = new ScriptRegistry(scripts, async (request, token) =>
+        {
+            if (request.Method != "search")
+            {
+                links++;
+                return JsonSerializer.SerializeToElement("https://example.org/test.flac");
+            }
+            string name = ((string)((object[])request.Arguments!)[0]).Split(' ')[0];
+            if (++searches == 4) backoff = watch.ElapsedMilliseconds;
+            peak = Math.Max(peak, ++active);
+            try { await Task.Delay(40, token); }
+            finally { active--; }
+            if (name == "song0" && limit) throw new InvalidOperationException("HTTP 429");
+            return JsonSerializer.SerializeToElement(new[] { new { id = name, title = name, artist = "甲", duration = 200 } });
+        });
+        registry.Plugins.Add(new("limit", "限流", "1", ["search", "getMediaSource"], []));
+        Set(window, "_scripts", registry);
+        var source = registry.MatchSources(true).Single();
+        var songs = Enumerable.Range(0, 5).Select(i => new SharedSong("song"+i, "甲", "", 200000)).ToList();
+        var imported = library.Import([new SharedPlaylist("限流", songs)], ImportPolicy.New);
+        var remaining = imported.Pending.ToList();
+        watch.Restart();
+        await window.ReplaceMatchesAsync(remaining, source, (_, _) => { }, default);
+        Check(peak == 3 && backoff >= 1400 && watch.ElapsedMilliseconds >= 2900 && searches == 5 &&
+              remaining.Count == 1 && remaining[0].Name == "song0", "a throttled batch backs off to one at a time");
+        limit = false;
+        using var stop = new CancellationTokenSource();
+        var stopped = window.ReplaceMatchesAsync(remaining, source, (_, _) => { }, stop.Token);
+        stop.Cancel();
+        try { await stopped; throw new Exception("batch cancellation ignored"); }
+        catch (OperationCanceledException) { }
+        Check(remaining.Count == 1 && library.Tracks(imported.Ids.Single())[0].ProviderId == SongIdentity.Pending,
+            "cancelling during search cannot commit the batch");
+        await window.ReplaceMatchesAsync(remaining, source, (_, _) => { }, default);
+        Check(remaining.Count == 0 && library.Tracks(imported.Ids.Single()).All(t => t.ProviderId == "limit"),
+            "retrying a throttled song does not reuse a failed search");
+        var saved = library.Tracks(imported.Ids.Single())[0];
+        int probes = http.Requests, previous = links;
+        var probe = typeof(MainWindow).GetMethod("ProbeTrackAsync", InstanceMembers)!;
+        Task<bool?> Resolve(bool refresh, bool forPlayback) =>
+            (Task<bool?>)probe.Invoke(window, [saved, CancellationToken.None, refresh, null, forPlayback])!;
+        Check(await Resolve(true, true) == true && await Resolve(false, true) == true &&
+            http.Requests == probes && links == previous + 1, "playback reuses the stream without a separate range request");
+        Check(await Resolve(false, false) == true && http.Requests == probes + 1 && links == previous + 1,
+            "playlist verification still checks the stream even on a cache hit");
+        Console.WriteLine("PASS repair scheduling: shared calls, cancellation, throttling, resume, stream reuse");
     }
 }

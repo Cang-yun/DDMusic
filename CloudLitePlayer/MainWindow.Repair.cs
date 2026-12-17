@@ -50,52 +50,65 @@ public partial class MainWindow
         _ => PlaybackProvider(track)?.Name ?? "待匹配"
     };
 
-    private bool ApplyRepair(TrackItem old, TrackItem next, bool playing = false)
+    private bool ApplyRepair(TrackItem old, TrackItem next, bool playing = false) =>
+        ApplyRepairs([(old, next)], playing).Count != 0;
+
+    // Commit and notify once per small group. Database work and queue/UI changes stay on
+    // the dispatcher; no partial UI state is published if the transaction rolls back.
+    private List<TrackItem> ApplyRepairs(List<(TrackItem Old, TrackItem Next)> changes, bool playing = false)
     {
-        int count = _library.ReplaceTrack(old, next);
-        bool albumRow = _detail is { IsBilibili: false } && _allTracksInView.Any(t => SongIdentity.Same(t, old));
-        if (count == 0 && !playing && !albumRow) return false;
-        bool queued = _player.Queue.Any(t => SongIdentity.Same(t, old));
-        if (!playing && queued) _player.ReplaceQueueTrack(old, next);
-        if (SongIdentity.Same(old, next)) _streamCache.Remove(CapturePlaybackKey(old));
-        if (_pendingResumeTrack is { } pending && SongIdentity.Same(pending, old)) _pendingResumeTrack = next;
-        if (_settings.LastTrack is { } saved && saved.ProviderId == old.ProviderId && saved.ItemId == old.ItemId)
+        if (changes.Count == 0) return [];
+        var counts = _library.ReplaceTracks(changes);
+        bool album = _detail is { IsBilibili: false };
+        var accepted = changes.Where((pair, i) => counts[i] > 0 || playing ||
+            album && _allTracksInView.Any(t => SongIdentity.Same(t, pair.Old))).ToList();
+        if (accepted.Count == 0) return [];
+        var replacements = new Dictionary<(string, string), TrackItem>();
+        foreach (var (old, next) in accepted)
         {
-            _settings.LastTrack = SavedTrackSnapshot.FromTrack(next);
+            replacements[(old.ProviderId, old.ItemId)] = next;
+            if (SongIdentity.Same(old, next)) _streamCache.Remove(CapturePlaybackKey(old));
+        }
+        bool Changed(TrackItem t) => replacements.ContainsKey((t.ProviderId, t.ItemId));
+        TrackItem Replace(TrackItem t) => replacements.GetValueOrDefault((t.ProviderId, t.ItemId), t);
+
+        bool queued = _player.Queue.Any(Changed);
+        if (!playing && queued) _player.ReplaceQueueTracks(accepted);
+        if (_pendingResumeTrack is { } pending) _pendingResumeTrack = Replace(pending);
+        if (_settings.LastTrack is { } saved && replacements.TryGetValue((saved.ProviderId, saved.ItemId), out var resumed))
+        {
+            _settings.LastTrack = SavedTrackSnapshot.FromTrack(resumed);
             AppSettingsService.SaveAsync(_settings);
         }
-        if (_recentTracks.Any(t => SongIdentity.Same(t, old)))
+        if (_recentTracks.Any(Changed))
         {
-            _recentTracks = _recentTracks.Select(t => SongIdentity.Same(t, old) ? next : t).DistinctBy(t => t.Id).ToList();
+            _recentTracks = _recentTracks.Select(Replace).DistinctBy(t => t.Id).ToList();
             try { SaveRecentHistory(); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             { DiagnosticLogger.Warn("History", ex.GetType().Name); }
         }
-        if (count > 0 || albumRow)
+        if (counts.Any(count => count > 0)) RefreshLocalPlaylists();
+        if ((album || _localPlaylistId > 0) && _allTracksInView.Any(Changed))
         {
-            if (count > 0) RefreshLocalPlaylists();
-            if (albumRow || _localPlaylistId > 0 && _allTracksInView.Any(t => SongIdentity.Same(t, old)))
-            {
-                var scroll = FindDescendant<System.Windows.Controls.ScrollViewer>(TracksListBox);
-                double offset = scroll?.VerticalOffset ?? 0;
-                var updated = _allTracksInView.Select(t => SongIdentity.Same(t, old) ? next : t).ToList();
-                if (!albumRow) updated = updated.DistinctBy(t => t.Id).ToList();
-                if (_picked.Remove((old.ProviderId, old.ItemId)))
-                    _picked[(next.ProviderId, next.ItemId)] = next;
-                _allTracksInView = updated;
-                SyncPlayingFlags(updated);
-                ApplyPlaylistFilter(PlaylistFilterBox.Text);
-                if (offset > 0) scroll?.ScrollToVerticalOffset(offset);
-                if (!albumRow && _createdPlaylists.FirstOrDefault(p => p.Id == _localPlaylistId) is { } list)
-                    SetHeroCover(FindPlaylistCover(list, _allTracksInView));
-            }
-            SyncLikedFlags(_allTracksInView);
-            SyncLikedFlags([next]);
-            UpdateBigLikeVisual(_player.CurrentTrack);
-            if (queued && _player.CurrentTrack is { } active) SaveLastQueueIfChanged(active.Id, force: true);
+            var scroll = FindDescendant<System.Windows.Controls.ScrollViewer>(TracksListBox);
+            double offset = scroll?.VerticalOffset ?? 0;
+            var updated = _allTracksInView.Select(Replace);
+            if (!album) updated = updated.DistinctBy(t => t.Id);
+            foreach (var (old, next) in accepted)
+                if (_picked.Remove((old.ProviderId, old.ItemId))) _picked[(next.ProviderId, next.ItemId)] = next;
+            _allTracksInView = updated.ToList();
+            SyncPlayingFlags(_allTracksInView);
+            ApplyPlaylistFilter(PlaylistFilterBox.Text);
+            if (offset > 0) scroll?.ScrollToVerticalOffset(offset);
+            if (!album && _createdPlaylists.FirstOrDefault(p => p.Id == _localPlaylistId) is { } list)
+                SetHeroCover(FindPlaylistCover(list, _allTracksInView));
         }
-        RememberHealthy(next);
-        return true;
+        SyncLikedFlags(_allTracksInView);
+        SyncLikedFlags(replacements.Values);
+        UpdateBigLikeVisual(_player.CurrentTrack);
+        if (queued && _player.CurrentTrack is { } active) SaveLastQueueIfChanged(active.Id, force: true);
+        foreach (var next in replacements.Values) RememberHealthy(next);
+        return accepted.Select(pair => pair.Old).ToList();
     }
 
     private void SaveRecentHistory()
@@ -106,12 +119,28 @@ public partial class MainWindow
         File.Move(staging, RecentTracksPath, overwrite: true);
     }
 
-    private static bool Transient(string? error) => error != null &&
-        new[] { "超时", "频繁", "繁忙", "网络", "登录", "限流", "请求失败", "限制了请求", "稍后重试",
-            "-352", "-412", "-509", "timeout", "429", "ECONN", "503", "502" }
+    private static bool Throttled(string? error) => error != null &&
+        new[] { "429", "限流", "频繁", "限制了请求", "too many requests", "rate limit" }
             .Any(word => error.Contains(word, StringComparison.OrdinalIgnoreCase));
 
-    private async Task<bool?> ProbeTrackAsync(TrackItem track, CancellationToken ct, bool refresh = false)
+    private static bool Transient(string? error) => error != null && (Throttled(error) ||
+        new[] { "超时", "频繁", "繁忙", "网络", "登录", "限流", "请求失败", "限制了请求", "稍后重试",
+            "-352", "-412", "-509", "timeout", "ECONN", "503", "502", "504", "401", "403", "API Key", "密钥" }
+            .Any(word => error.Contains(word, StringComparison.OrdinalIgnoreCase)));
+
+    internal static bool ShouldRefreshSource(string error, bool cached)
+    {
+        if (Throttled(error) || error.Contains("API Key", StringComparison.OrdinalIgnoreCase) ||
+            error.Contains("密钥") || error.Contains("登录")) return false;
+        // Refresh stale links, but skip repeated work for definitive failures and outages.
+        return cached || error.Contains("网络请求失败") || error.Contains("ECONN", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool HasCachedUrl(TrackItem track) =>
+        _streamCache != null && _streamCache.TryGetValue(CapturePlaybackKey(track), out var hit) && hit.Until > DateTimeOffset.UtcNow;
+
+    private async Task<bool?> ProbeTrackAsync(TrackItem track, CancellationToken ct, bool refresh = false,
+        MatchSearch? status = null, bool forPlayback = false)
     {
         if (track.ProviderId == SongIdentity.Pending) return false;
         if (track.Source != MusicSource.Local && !NetworkAvailable) return null;
@@ -122,15 +151,22 @@ public partial class MainWindow
             var key = CapturePlaybackKey(track);
             var value = await ResolvePlayUrlAsync(track, key, deadline.Token, refresh);
             if (!IsPlaybackCurrent(key)) return null;
-            if (value.Url == null) return Transient(value.Error) ? null : false;
-            if (track.Source == MusicSource.Local) return true;
+            if (value.Url == null)
+            {
+                if (status != null && Throttled(value.Error)) status.RateLimited = true;
+                return Transient(value.Error) ? null : false;
+            }
+            // During playback the real decoder validates the candidate before it can be saved.
+            if (track.Source == MusicSource.Local || forPlayback) return true;
             if (value.Stream == null) return null;
-            bool? result = await _audioTransport.ProbeAsync(value.Stream, deadline.Token);
+            bool? result = await _audioTransport.ProbeAsync(value.Stream, deadline.Token,
+                () => { if (status != null) status.RateLimited = true; });
             if (result != true) _streamCache.Remove(key);
             return IsPlaybackCurrent(key) ? result : null;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OutOfMemoryException)
         {
+            if (status != null && Throttled(ex.Message)) status.RateLimited = true;
             return ex is InvalidOperationException && !Transient(ex.Message) ? false : null;
         }
     }
@@ -138,6 +174,7 @@ public partial class MainWindow
     private sealed class MatchSearch
     {
         public bool Inconclusive;
+        public bool RateLimited;
         public int Page = 1;
         public bool HasMore;
     }
@@ -151,7 +188,8 @@ public partial class MainWindow
     // Local matches come exclusively from folders already registered on this computer.
     // A portable file cannot nominate executable code, a stream URL, or a filesystem path.
     private async IAsyncEnumerable<TrackItem> CandidatesAsync(TrackItem original, MatchSearch status,
-        [EnumeratorCancellation] CancellationToken ct, string? manualQuery = null, MatchSource? only = null)
+        [EnumeratorCancellation] CancellationToken ct, string? manualQuery = null, MatchSource? only = null,
+        bool forPlayback = false)
     {
         bool manual = manualQuery != null;
         if (!CanMatchPlatform(original)) yield break;
@@ -159,16 +197,17 @@ public partial class MainWindow
         int revision = _matchRevision;
         string query = manualQuery ?? $"{original.Name} {original.Artists}".Trim();
         var seen = new HashSet<(long, string?)>();
-        bool Eligible(TrackItem candidate) =>
-            (!SongIdentity.Same(original, candidate) || candidate.ResolverId != original.ResolverId || manual ||
-                only != null && original.IsUnavailable) &&
-            (manual || SongIdentity.Match(original, candidate) >= 95) && seen.Add((candidate.Id, candidate.ResolverId));
+        bool Eligible(TrackItem candidate, int score) =>
+            (manual || score >= 95) &&
+            (manual || only != null && original.IsUnavailable || !SongIdentity.Same(original, candidate)) &&
+            seen.Add((candidate.Id, candidate.ResolverId));
 
         if (only == null)
         {
             var locals = _musicFolders.SelectMany(f => f.Tracks).Where(t =>
                 (!manual || query.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(word =>
-                    (t.Name + " " + t.Artists).Contains(word, StringComparison.OrdinalIgnoreCase))) && Eligible(t))
+                    (t.Name + " " + t.Artists).Contains(word, StringComparison.OrdinalIgnoreCase))) &&
+                    Eligible(t, manual ? 0 : SongIdentity.Match(original, t)))
                 .OrderByDescending(t => SongIdentity.Match(original, t))
                 .Skip((status.Page - 1) * 12).Take(13).ToList();
             if (manual && locals.Count > 12) status.HasMore = true;
@@ -180,43 +219,109 @@ public partial class MainWindow
         }
         if (!NetworkAvailable) { status.Inconclusive = true; yield break; }
         List<MatchSource> sources = only != null ? [only] : _scripts.MatchSources()
-            .OrderByDescending(s => s.Provider.Id == original.ProviderId && s.Resolver != original.ResolverId)
-            .ThenByDescending(s => s.Provider.Id == _settings.BrowseProvider).ToList();
-        var pages = new Dictionary<string, TrackPage>();
-        foreach (var (source, resolver) in sources)
+            .OrderByDescending(s => s.Provider.Id == _settings.BrowseProvider).ToList();
+        using var race = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var pending = new List<Task<Queue<TrackItem>>>();
+        int next = 0;
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            if (revision != _matchRevision) { status.Inconclusive = true; yield break; }
-            if (!pages.TryGetValue(source.Id, out var page))
-            {
-                using var search = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                search.CancelAfter(TimeSpan.FromSeconds(7));
-                try
-                {
-                    pages[source.Id] = page = await source.SearchAsync(query, status.Page, search.Token);
-                    if (manual && page.HasMore) status.HasMore = true;
-                }
-                catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OutOfMemoryException)
-                {
-                    status.Inconclusive = true;
-                    continue;
-                }
-            }
-            foreach (var row in page.Tracks.OrderByDescending(t => SongIdentity.Match(original, t)).Take(manual ? 250 : 5))
+            while (pending.Count > 0 || next < sources.Count)
             {
                 ct.ThrowIfCancellationRequested();
                 if (revision != _matchRevision) { status.Inconclusive = true; yield break; }
-                // Each resolver needs its own identity. Never mutate a queued search result.
-                var candidate = SavedTrackSnapshot.FromTrack(row).ToTrackItem();
-                candidate.ResolverId = resolver;
-                if (!Eligible(candidate)) continue;
-                if (manual) { yield return candidate; continue; }
-                var available = await ProbeTrackAsync(candidate, ct, refresh: only != null);
-                ct.ThrowIfCancellationRequested();
-                if (available == null) status.Inconclusive = true;
-                if (available == true && revision == _matchRevision) yield return candidate;
+                while (pending.Count < (_isInLowPowerBackground ? 1 : 3) && next < sources.Count)
+                    pending.Add(FindAsync(sources[next++], race.Token));
+
+                var ready = await Task.WhenAny(pending);
+                pending.Remove(ready);
+                var matches = await ready;
+                if (revision != _matchRevision) { status.Inconclusive = true; yield break; }
+                while (matches.TryDequeue(out var candidate))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (revision != _matchRevision) { status.Inconclusive = true; yield break; }
+                    yield return candidate;
+                    // Only reached if playback of the previous URL failed. Verify the next one.
+                    if (!manual && matches.Count > 0)
+                    {
+                        pending.Add(VerifyNextAsync(matches, race.Token));
+                        break;
+                    }
+                }
             }
         }
+        finally { race.Cancel(); }
+
+        async Task<Queue<TrackItem>> FindAsync(MatchSource source, CancellationToken token)
+        {
+            try
+            {
+                var page = await MatchPageAsync(source.Provider, query, status.Page, revision, token);
+                token.ThrowIfCancellationRequested();
+                if (manual && page.HasMore) status.HasMore = true;
+                var matches = new Queue<TrackItem>();
+                foreach (var row in page.Tracks.Select(t => (Track: t, Score: SongIdentity.Match(original, t)))
+                    .OrderByDescending(t => t.Score).Take(manual ? 250 : 5))
+                {
+                    if (!manual && row.Score < 95) break;
+                    // Never attach a resolver to a shared or cached catalogue entry.
+                    var candidate = SavedTrackSnapshot.FromTrack(row.Track).ToTrackItem();
+                    candidate.ResolverId = source.Resolver;
+                    if (Eligible(candidate, row.Score)) matches.Enqueue(candidate);
+                }
+                return manual ? matches : await VerifyNextAsync(matches, token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return new(); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                status.Inconclusive = true;
+                if (Throttled(ex.Message)) status.RateLimited = true;
+                return new();
+            }
+        }
+
+        async Task<Queue<TrackItem>> VerifyNextAsync(Queue<TrackItem> candidates, CancellationToken token)
+        {
+            try
+            {
+                while (candidates.TryPeek(out var item))
+                {
+                    var available = await ProbeTrackAsync(item, token, refresh: original.IsUnavailable && only != null,
+                        status: status, forPlayback: forPlayback);
+                    token.ThrowIfCancellationRequested();
+                    if (available == true) break;
+                    // Network failure or throttling is not a reason to probe four more versions on this source.
+                    if (available == null) { status.Inconclusive = true; return new(); }
+                    candidates.Dequeue();
+                }
+                return candidates;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return new(); }
+        }
+    }
+
+    private readonly record struct MatchQuery(int Revision, string Provider, string Text, int Page);
+    private Dictionary<MatchQuery, (DateTime Until, TrackPage Page)>? _matchPages;
+    private SharedRequests<MatchQuery, TrackPage>? _matchRequests;
+
+    private Task<TrackPage> MatchPageAsync(ScriptMusicProvider provider, string text, int page, int revision, CancellationToken ct)
+    {
+        var key = new MatchQuery(revision, provider.Id, text, page);
+        var pages = _matchPages ??= [];
+        if (pages.TryGetValue(key, out var hit) && hit.Until > DateTime.UtcNow) return Task.FromResult(hit.Page);
+        return (_matchRequests ??= new()).RunAsync(key, async token =>
+        {
+            using var search = CancellationTokenSource.CreateLinkedTokenSource(token);
+            search.CancelAfter(TimeSpan.FromSeconds(7));
+            var result = await provider.SearchAsync(text, page, search.Token);
+            search.Token.ThrowIfCancellationRequested();
+            if (!_isInLowPowerBackground && _matchRevision == revision && result.Tracks.Count > 0)
+            {
+                if (pages.Count >= 48) pages.Remove(pages.MinBy(item => item.Value.Until).Key);
+                pages[key] = (DateTime.UtcNow.AddMinutes(5), result);
+            }
+            return result;
+        }, ct);
     }
 
     // Explicit replacements stay on the chosen script/platform, even if other catalogues
@@ -225,29 +330,64 @@ public partial class MainWindow
         Action<int, TrackItem> progress, CancellationToken ct)
     {
         int revision = _matchRevision, done = 0, alreadyMatched = 0;
-        foreach (var song in remaining.ToArray())
+        var songs = new Queue<TrackItem>(remaining.Where(CanMatchPlatform));
+        int parallel = 3, clean = 0, delay = 0;
+        using var group = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            if (!CanMatchPlatform(song)) continue;
-            if (revision != _matchRevision || !IsMatchSourceEnabled(source)) break;
-            progress(++done, song);
-            if (!song.IsUnavailable && song.ProviderId == source.Provider.Id &&
-                (song.ResolverId == null || song.ResolverId == source.Resolver))
-            {
-                remaining.Remove(song);
-                alreadyMatched++;
-                continue;
-            }
-            if (BusyWith(song)) continue;
-            await foreach (var candidate in CandidatesAsync(song, new(), ct, only: source))
+            while (songs.Count > 0)
             {
                 ct.ThrowIfCancellationRequested();
-                if (revision == _matchRevision && IsMatchSourceEnabled(source) && !BusyWith(song) && ApplyRepair(song, candidate))
-                    remaining.Remove(song);
-                break;
+                if (revision != _matchRevision || !IsMatchSourceEnabled(source)) break;
+                if (delay > 0)
+                {
+                    await Task.Delay(delay, ct);
+                    if (revision != _matchRevision || !IsMatchSourceEnabled(source)) break;
+                }
+                var batch = new List<Task<(TrackItem Old, TrackItem? Next, bool Limited)>>();
+                int limit = _isInLowPowerBackground ? 1 : parallel;
+                while (batch.Count < limit && songs.TryDequeue(out var song))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    progress(++done, song);
+                    if (!song.IsUnavailable && song.ProviderId == source.Provider.Id)
+                    {
+                        remaining.Remove(song);
+                        alreadyMatched++;
+                    }
+                    else if (!BusyWith(song)) batch.Add(MatchAsync(song));
+                }
+
+                var results = await Task.WhenAll(batch);
+                ct.ThrowIfCancellationRequested();
+                if (revision != _matchRevision || !IsMatchSourceEnabled(source)) break;
+                var verified = results.Where(pair => pair.Next != null && !BusyWith(pair.Old))
+                    .Select(pair => (pair.Old, pair.Next!)).ToList();
+                foreach (var saved in ApplyRepairs(verified)) remaining.Remove(saved);
+
+                if (results.Any(pair => pair.Limited))
+                {
+                    parallel = 1;
+                    clean = 0;
+                    delay = Math.Min(8000, Math.Max(1500, delay * 2));
+                }
+                else if (parallel < 3 && ++clean >= 3)
+                {
+                    parallel++;
+                    clean = delay = 0;
+                }
             }
+            return alreadyMatched;
         }
-        return alreadyMatched;
+        finally { group.Cancel(); }
+
+        async Task<(TrackItem Old, TrackItem? Next, bool Limited)> MatchAsync(TrackItem song)
+        {
+            var state = new MatchSearch();
+            await foreach (var candidate in CandidatesAsync(song, state, group.Token, only: source))
+                return (song, candidate, state.RateLimited);
+            return (song, null, state.RateLimited);
+        }
     }
 
     private bool BusyWith(TrackItem t) => _player.CurrentTrack is { } current && SongIdentity.Same(current, t) &&
@@ -260,12 +400,13 @@ public partial class MainWindow
         {
             if (BusyWith(track)) return false;
             int revision = _matchRevision;
+            bool cached = track.Source == MusicSource.Script && HasCachedUrl(track);
             var available = await ProbeTrackAsync(track, ct);
             ct.ThrowIfCancellationRequested();
             if (revision != _matchRevision || BusyWith(track)) return false;
             if (available == true) { RememberHealthy(track); return false; }
             if (available == null) return false;
-            if (track.Source == MusicSource.Script && PlaybackProvider(track) != null && !track.IsUnavailable)
+            if (cached && PlaybackProvider(track) != null && !track.IsUnavailable)
             {
                 // An expired URL alone is not evidence of a removed song.
                 var retried = await ProbeTrackAsync(track, ct, true);

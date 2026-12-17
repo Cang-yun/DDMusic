@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
 using CloudLitePlayer.Services;
@@ -27,7 +28,7 @@ public partial class MainWindow
             await Task.Delay(TimeSpan.FromSeconds(4), _libraryLifetime.Token);
             if (_checkedThisSession) return;
             await Task.Run(UpdateService.CleanPreviousStages, _libraryLifetime.Token);
-            if (!_checkedThisSession && UpdatePolicy.ShouldCheck(_settings, DateOnly.FromDateTime(DateTime.Now)))
+            if (UpdatePolicy.ShouldCheck(_settings, _checkedThisSession))
                 await CheckUpdatesAsync(manual: false);
         }
         catch (OperationCanceledException) { }
@@ -35,6 +36,14 @@ public partial class MainWindow
 
     private async void CheckUpdate_Click(object sender, RoutedEventArgs e) =>
         await CheckUpdatesAsync(manual: true);
+
+    private static string CheckFailure(Exception error) => error switch
+    {
+        HttpRequestException { StatusCode: { } code } => $"HTTP {(int)code}",
+        HttpRequestException http => http.HttpRequestError.ToString(),
+        OperationCanceledException => "请求超时",
+        _ => error.GetType().Name
+    };
 
     private async Task CheckUpdatesAsync(bool manual)
     {
@@ -48,11 +57,12 @@ public partial class MainWindow
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_libraryLifetime.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(15));
-            var release = await UpdateService.Shared.CheckAsync(timeout.Token);
+            var release = manual ? await UpdateService.Shared.CheckAsync(timeout.Token) :
+                await UpdateService.Shared.CheckOnStartupAsync(timeout.Token, failure =>
+                    DiagnosticLogger.Warn("UpdateRetry", $"启动检查遇到 {CheckFailure(failure)}，2 秒后重试"));
             if (_isReallyExiting) return;
-            _settings.LastUpdateCheck = DateOnly.FromDateTime(DateTime.Now);
-            _settings.RemindUpdateOnNextStart = false;
-            AppSettingsService.Save(_settings);
+            if (!manual)
+                DiagnosticLogger.Info("Update", release == null ? "启动检查完成，已是最新版本" : $"启动检查发现 v{release.Version}");
             if (release == null)
             {
                 if (manual) ShowToast("已是最新版本");
@@ -70,6 +80,8 @@ public partial class MainWindow
         }
         catch (Exception error)
         {
+            if (!_isReallyExiting)
+                DiagnosticLogger.Warn("Update", $"{(manual ? "手动" : "启动")}检查失败，{CheckFailure(error)}");
             if (manual && !_isReallyExiting)
                 ShowToast(error is InvalidDataException ? error.Message : "检查更新失败，请稍后重试");
         }

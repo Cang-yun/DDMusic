@@ -10,15 +10,14 @@ internal enum UpdateChoice { Later, Ignore, Install }
 
 internal static class UpdatePolicy
 {
-    internal static bool ShouldCheck(AppSettings settings, DateOnly today) =>
-        settings.CheckUpdatesAtStartup && (settings.RemindUpdateOnNextStart || settings.LastUpdateCheck != today);
+    internal static bool ShouldCheck(AppSettings settings, bool checkedThisSession) =>
+        settings.CheckUpdatesAtStartup && !checkedThisSession;
 
     internal static bool ShouldPrompt(AppSettings settings, Version version, bool manual) =>
         manual || (settings.CheckUpdatesAtStartup && settings.IgnoredUpdateVersion != version.ToString());
 
     internal static void Remember(AppSettings settings, Version version, UpdateChoice choice)
     {
-        settings.RemindUpdateOnNextStart = choice == UpdateChoice.Later;
         if (choice == UpdateChoice.Ignore) settings.IgnoredUpdateVersion = version.ToString();
         else if (settings.IgnoredUpdateVersion == version.ToString()) settings.IgnoredUpdateVersion = "";
     }
@@ -47,8 +46,23 @@ internal sealed class UpdateService(HttpClient client)
         request.Headers.UserAgent.ParseAdd("DDMusic/" + Current);
         var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (response.IsSuccessStatusCode) return response;
+        var status = response.StatusCode;
         response.Dispose();
-        throw new HttpRequestException($"HTTP {(int)response.StatusCode}");
+        throw new HttpRequestException($"HTTP {(int)status}", null, status);
+    }
+
+    internal async Task<UpdateRelease?> CheckOnStartupAsync(CancellationToken ct, Action<HttpRequestException> onRetry)
+    {
+        try { return await CheckAsync(ct).ConfigureAwait(false); }
+        catch (HttpRequestException error) when (!ct.IsCancellationRequested &&
+            (error.StatusCode == null || error.StatusCode == System.Net.HttpStatusCode.RequestTimeout ||
+             (int)error.StatusCode >= 500))
+        {
+            // One delayed retry within the same startup deadline. Never poll or retry a rate limit.
+            onRetry(error);
+            await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+            return await CheckAsync(ct).ConfigureAwait(false);
+        }
     }
 
     internal async Task<UpdateRelease?> CheckAsync(CancellationToken ct)

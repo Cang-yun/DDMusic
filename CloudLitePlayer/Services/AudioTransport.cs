@@ -19,7 +19,7 @@ internal sealed class AudioTransport : IDisposable
 
     // A small ranged GET avoids downloading a song just to validate a playlist.
     // null means a transient or inconclusive response and must not invalidate a saved track.
-    public async Task<bool?> ProbeAsync(MediaStream media, CancellationToken ct)
+    public async Task<bool?> ProbeAsync(MediaStream media, CancellationToken ct, Action? rateLimited = null)
     {
         if (media.Url == null) return false;
         bool uncertain = false;
@@ -33,6 +33,7 @@ internal sealed class AudioTransport : IDisposable
                     acceptsUrl: bili ? BilibiliApiClient.IsBilibiliCdn : null,
                     upgradeRedirect: media.LxPlatform == "kw" ? IsKuwoCdn : null, allowHttp: media.LxPlatform != null)
                     .ConfigureAwait(false);
+                if (response.StatusCode == HttpStatusCode.TooManyRequests) { rateLimited?.Invoke(); return null; }
                 if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone) continue;
                 if (!response.IsSuccessStatusCode) { uncertain = true; continue; }
                 if (response.Content.Headers.ContentType?.MediaType is "text/html" or "application/json") continue;
@@ -60,7 +61,7 @@ internal sealed class AudioTransport : IDisposable
             .Select(p => $"\r\n{p.Key}: {p.Value}")) + "\r\n";
     }
 
-    public int OpenStreamingDecoder(MediaStream media, CancellationToken ct)
+    public int OpenStreamingDecoder(MediaStream media, CancellationToken ct, Action<string>? rejected = null)
     {
         if (media.Url == null || ct.IsCancellationRequested) return 0;
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -76,7 +77,14 @@ internal sealed class AudioTransport : IDisposable
             var headers = response.Content.Headers;
             if (!response.IsSuccessStatusCode || headers.ContentType?.MediaType is "text/html" or "application/json" ||
                 headers.ContentLength is 0 or > FileLimit)
+            {
+                // Buffering would send the exact same GET. Keep it for partial files and
+                // formats that need a seekable decoder, not error pages or dead links.
+                if (media.BackupUrls is not { Count: > 0 })
+                    rejected?.Invoke(response.IsSuccessStatusCode ? "返回的内容不是有效音频" :
+                        $"音频地址不可用（HTTP {(int)response.StatusCode}）");
                 return 0;
+            }
             // A partial representation needs range continuation, which the disk fallback already handles.
             if (response.StatusCode == HttpStatusCode.PartialContent &&
                 (headers.ContentRange?.From != 0 || headers.ContentRange.Length != headers.ContentLength))

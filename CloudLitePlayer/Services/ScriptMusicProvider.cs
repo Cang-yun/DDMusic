@@ -19,7 +19,11 @@ internal sealed record ScriptPlugin(string Id, string Name, string Version, stri
     public bool IsPlatformSelected(string platform) => SelectedLxPlatforms.Contains(platform);
     [JsonIgnore] public IEnumerable<string> SelectedLxPlatforms =>
         (LxSources ?? []).Where(platform => DisabledLxPlatforms?.Contains(platform) != true);
+    // Older installs persisted only the string IDs in LxQualities.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, string[]>? LxQualities { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, QualityOption[]>? LxQualityOptions { get; init; }
     [JsonIgnore] public string? CataloguePlatform { get; init; }
 }
 
@@ -46,18 +50,35 @@ internal sealed class ScriptRegistry
     private string IndexFile => Path.Combine(_directory, "index.json");
     public List<ScriptPlugin> Plugins { get; private set; }
     public LxMusicResolver LxPlayback { get; }
-    public string? ActiveLxResolverId { get; set; }
-    public ScriptPlugin? ActiveLxResolver => Plugins.FirstOrDefault(p => p.Id == ActiveLxResolverId && p.Enabled && p.Lx) ??
-        Plugins.FirstOrDefault(p => p.Enabled && p.Lx);
+    public ScriptPlugin? EnabledSource => Plugins.FirstOrDefault(p => p.Enabled);
+    public ScriptPlugin? EnabledLx => EnabledSource is { Lx: true } plugin ? plugin : null;
 
-    public ScriptRegistry(string? directory = null, Func<ScriptHost.Request, CancellationToken, Task<JsonElement>>? runScript = null)
+    public ScriptRegistry(string? directory = null, Func<ScriptHost.Request, CancellationToken, Task<JsonElement>>? runScript = null,
+        AppSettings? legacySettings = null)
     {
         LxPlayback = new(this);
         _directory = directory ?? Path.Combine(MediaIdentity.DataDirectory, "plugins");
         _runScript = runScript ?? ((request, ct) => ScriptHost.CallAsync(request, ct));
         try { Plugins = JsonSerializer.Deserialize<List<ScriptPlugin>>(File.ReadAllText(IndexFile)) ?? []; }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { Plugins = []; }
-        Plugins = Plugins.Where(plugin => IsId(plugin.Id) && !plugin.Id.StartsWith(CataloguePrefix, StringComparison.Ordinal)).ToList();
+        Plugins = Plugins.Where(plugin => IsId(plugin.Id) && !plugin.Id.StartsWith(CataloguePrefix, StringComparison.Ordinal))
+            .DistinctBy(p => p.Id).ToList();
+        var enabled = Plugins.Where(p => p.Enabled).ToList();
+        if (enabled.Count > 1)
+        {
+            // Preserve the old explicit choice first. Never turn a disabled script on during migration.
+            var keep = enabled.FirstOrDefault(p => p.Id == legacySettings?.LegacyResolverId)
+                ?? enabled.FirstOrDefault(p => p.Id == legacySettings?.BrowseProvider)
+                ?? enabled.FirstOrDefault(p => p.Lx) ?? enabled[0];
+            Plugins = WithEnabled(keep.Id);
+            try { Commit(Plugins); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                DiagnosticLogger.Warn("Sources", "音源选择迁移未能写入，下次启动重试");
+                return;
+            }
+        }
+        if (legacySettings != null) legacySettings.LegacyResolverId = null;
     }
 
     public async Task<ScriptPlugin> ImportAsync(string path, CancellationToken ct)
@@ -118,7 +139,7 @@ internal sealed class ScriptRegistry
         string version = result.Str("version");
         string[] methods = result.Get("methods").Rows().Select(row => row.GetString() ?? "").ToArray();
         string[] lxSources = [];
-        Dictionary<string, string[]>? lxQualities = null;
+        Dictionary<string, QualityOption[]>? lxQualities = null;
         if (lx)
         {
             name = Regex.Match(code, @"(?m)^\s*\*\s*@name\s+([^\r\n]+)").Groups[1].Value.Trim();
@@ -139,9 +160,9 @@ internal sealed class ScriptRegistry
         var qualities = ReadQualityOptions(result.Get("qualities"));
         var existing = Plugins.FirstOrDefault(p => p.Id == id);
         var plugin = new ScriptPlugin(id, name.Trim()[..Math.Min(name.Trim().Length, 80)], version,
-            methods, qualities, lx, existing?.Enabled ?? true, lxSources, importUrl ?? existing?.ImportUrl)
+            methods, qualities, lx, existing?.Enabled ?? (EnabledSource == null), lxSources, importUrl ?? existing?.ImportUrl)
         {
-            LxQualities = lxQualities,
+            LxQualityOptions = lxQualities,
             DisabledLxPlatforms = existing?.DisabledLxPlatforms
         };
 
@@ -163,9 +184,15 @@ internal sealed class ScriptRegistry
         return plugin;
     }
 
+    private List<ScriptPlugin> WithEnabled(string? id) => Plugins.Select(p =>
+        p.Enabled == (p.Id == id) ? p : p with { Enabled = p.Id == id }).ToList();
+
     public void SetEnabled(ScriptPlugin plugin, bool enabled)
     {
-        Commit(Plugins.Select(p => p.Id == plugin.Id ? p with { Enabled = enabled } : p).ToList());
+        var current = Plugins.FirstOrDefault(p => p.Id == plugin.Id) ?? throw new InvalidOperationException("音源已移除");
+        if (current.Enabled == enabled) return;
+        // One atomic index write, including the previously enabled source.
+        Commit(WithEnabled(enabled ? current.Id : null));
     }
 
     public void SetSelectedLxPlatforms(string pluginId, IEnumerable<string> selected)
@@ -187,45 +214,37 @@ internal sealed class ScriptRegistry
     public ScriptMusicProvider? Find(string id)
     {
         if (id.StartsWith(CataloguePrefix, StringComparison.Ordinal)) return FindCatalogue(id[CataloguePrefix.Length..]);
-        var plugin = Plugins.FirstOrDefault(p => p.Id == id && p.Enabled && !p.Lx);
-        return plugin == null ? null : new(this, plugin);
+        return EnabledSource is { Lx: false } plugin && plugin.Id == id ? new(this, plugin) : null;
     }
 
     public ScriptMusicProvider? FindCatalogue(string platform) => Catalogues.TryGetValue(platform, out var catalogue) &&
-        ActiveLxResolver?.IsPlatformSelected(platform) == true ? new(this, catalogue) : null;
+        EnabledLx?.IsPlatformSelected(platform) == true ? new(this, catalogue) : null;
 
-    public IEnumerable<string> EnabledLxPlatforms() => ActiveLxResolver?.SelectedLxPlatforms ?? [];
+    public IEnumerable<string> EnabledLxPlatforms() => EnabledLx?.SelectedLxPlatforms ?? [];
 
     internal ScriptMusicProvider? ForTrack(TrackItem track)
     {
         if (!track.ProviderId.StartsWith(CataloguePrefix, StringComparison.Ordinal)) return Find(track.ProviderId);
         var platform = track.ProviderId[CataloguePrefix.Length..];
         if (!Catalogues.TryGetValue(platform, out var catalogue)) return null;
-        return ActiveLxResolver?.Resolves(platform) == true ||
-            Plugins.Any(p => p.Id == track.ResolverId && p.Resolves(platform)) ? new(this, catalogue) : null;
+        return EnabledLx?.Resolves(platform) == true ? new(this, catalogue) : null;
     }
 
     internal IEnumerable<MatchSource> MatchSources(bool pinResolver = false)
     {
         foreach (var provider in Providers().Where(p => p.CanSearch && p.CataloguePlatform != "qs"))
-            yield return new(provider, pinResolver && provider.CataloguePlatform != null ? ActiveLxResolver?.Id : null);
-        // An explicit platform choice follows the search menu. Only background matching
-        // may fall back to other enabled resolvers.
-        if (pinResolver) yield break;
-        foreach (var resolver in Plugins.Where(p => p.Enabled && p.Lx && p != ActiveLxResolver))
-            foreach (string platform in resolver.SelectedLxPlatforms)
-                if (platform != "qs" && Catalogues.TryGetValue(platform, out var catalogue))
-                    yield return new(new ScriptMusicProvider(this, catalogue), resolver.Id);
+            yield return new(provider, pinResolver && provider.CataloguePlatform != null ? EnabledLx?.Id : null);
     }
 
-    private readonly Dictionary<string, (ScriptPlugin Plugin, Task<Dictionary<string, string[]>> Inspection)> _lxInspections = new();
+    private readonly Dictionary<string, (ScriptPlugin Plugin, Task<Dictionary<string, QualityOption[]>> Inspection)> _lxInspections = new();
 
-    public async Task<string[]> GetLxQualitiesAsync(ScriptPlugin plugin, string platform, CancellationToken ct)
+    public async Task<QualityOption[]> GetLxQualitiesAsync(ScriptPlugin plugin, string platform, CancellationToken ct)
     {
-        if (plugin.LxQualities is { } saved) return saved.GetValueOrDefault(platform) ?? [];
+        if (plugin.LxQualityOptions is { } saved) return saved.GetValueOrDefault(platform) ?? [];
+        if (plugin.LxQualities is { } old) return ScriptQualities.Legacy(old.GetValueOrDefault(platform) ?? []);
 
         // Old registries retained only the platform IDs. Read the existing script once to recover its quality list.
-        Task<Dictionary<string, string[]>> inspection;
+        Task<Dictionary<string, QualityOption[]>> inspection;
         lock (_lxInspections)
         {
             if (!_lxInspections.TryGetValue(plugin.Id, out var pending) || !ReferenceEquals(pending.Plugin, plugin) ||
@@ -240,23 +259,23 @@ internal sealed class ScriptRegistry
         return capabilities.GetValueOrDefault(platform) ?? [];
     }
 
-    private async Task<Dictionary<string, string[]>> InspectLxAsync(ScriptPlugin plugin)
+    private async Task<Dictionary<string, QualityOption[]>> InspectLxAsync(ScriptPlugin plugin)
     {
         string path = CodePath(plugin.Id);
         if (new FileInfo(path).Length > ScriptHost.MaxSourceBytes) throw new InvalidDataException("插件文件过大");
         string code = await File.ReadAllTextAsync(path, Encoding.UTF8);
+        EnsureEnabled(plugin);
         return ReadLxCapabilities(await _runScript(new(code, "inspect", null), CancellationToken.None));
     }
 
-    private static Dictionary<string, string[]> ReadLxCapabilities(JsonElement result)
+    private static Dictionary<string, QualityOption[]> ReadLxCapabilities(JsonElement result)
     {
         if (result.Get("sources") is not { ValueKind: JsonValueKind.Object } sources) return [];
         return sources.EnumerateObject().Where(property => IsId(property.Name) &&
                 property.Value.Str("type", "music") == "music" && property.Value.Get("actions").Rows()
                     .Any(action => action.ValueKind == JsonValueKind.String && action.GetString() == "musicUrl"))
-            .DistinctBy(property => property.Name).Take(32).ToDictionary(property => property.Name, property => property.Value.Get("qualitys").Rows()
-                .Where(value => value.ValueKind == JsonValueKind.String).Select(value => value.GetString()!)
-                .Where(IsId).Distinct(StringComparer.Ordinal).Take(20).ToArray());
+            .DistinctBy(property => property.Name).Take(32).ToDictionary(property => property.Name,
+                property => ScriptQualities.ReadPlatform(property.Value));
     }
 
     public static string PlatformName(string platform) => Catalogues.TryGetValue(platform, out var catalogue)
@@ -271,8 +290,7 @@ internal sealed class ScriptRegistry
     {
         foreach (string platform in EnabledLxPlatforms())
             if (FindCatalogue(platform) is { } catalogue) yield return catalogue;
-        foreach (var plugin in Plugins.Where(p => p.Enabled && !p.Lx))
-            yield return new ScriptMusicProvider(this, plugin);
+        if (EnabledSource is { Lx: false } plugin) yield return new ScriptMusicProvider(this, plugin);
     }
 
     // Lyric lookup only needs catalogue metadata. It must not expose new playback sources
@@ -294,19 +312,24 @@ internal sealed class ScriptRegistry
             return await _runScript(new(CatalogueScript.Value, method, arguments), ct);
         }
 
+        // A menu or an async page may still hold a provider created before a switch.
+        EnsureEnabled(plugin);
         string path = CodePath(plugin.Id);
         if (new FileInfo(path).Length > ScriptHost.MaxSourceBytes) throw new InvalidDataException("插件文件过大");
         var code = await File.ReadAllTextAsync(path, Encoding.UTF8, ct);
-        return await _runScript(new(code, method, args, plugin.Lx), ct);
+        EnsureEnabled(plugin);
+        var result = await _runScript(new(code, method, args, plugin.Lx), ct);
+        EnsureEnabled(plugin);
+        return result;
+    }
+
+    private void EnsureEnabled(ScriptPlugin plugin)
+    {
+        if (EnabledSource?.Id != plugin.Id) throw new InvalidOperationException("音源已切换或停用");
     }
 
     private static bool IsId(string id) => Regex.IsMatch(id, @"^[a-z0-9][a-z0-9._-]{0,59}$");
-    internal static QualityOption[] ReadQualityOptions(JsonElement options) => options.Rows()
-        .Select(value => value.ValueKind == JsonValueKind.String
-            ? new QualityOption(value.GetString()!, value.GetString()!)
-            : new QualityOption(value.Str("id"), value.Str("name", value.Str("id"))))
-        .Where(option => option.Id.Length is > 0 and <= 48 && option.Id != MediaIdentity.DefaultQuality)
-        .DistinctBy(option => option.Id).Take(20).ToArray();
+    internal static QualityOption[] ReadQualityOptions(JsonElement options) => ScriptQualities.Read(options);
 
     private static ScriptPlugin Catalogue(string platform, string name) => new(CataloguePrefix + platform, name, "1.0",
         platform == "qs" ? ["search"] : ["search", "getCharts", "getChart"],
@@ -336,6 +359,8 @@ internal sealed class ScriptMusicProvider(ScriptRegistry registry, ScriptPlugin 
     public string Id => plugin.Id;
     public string Name => plugin.Name;
     public string? CataloguePlatform => plugin.CataloguePlatform;
+    private ScriptPlugin? Resolver => registry.EnabledLx;
+    public string PreferenceKey => CataloguePlatform != null && Resolver is { } resolver ? Id + "/" + resolver.Id : Id;
     public IReadOnlyList<QualityOption> Qualities => plugin.Qualities;
     public bool CanSearch => plugin.Supports("search");
     public bool CanLoadPlaylist => plugin.Supports("getPlaylist") || plugin.Supports("importPlaylist");
@@ -351,8 +376,17 @@ internal sealed class ScriptMusicProvider(ScriptRegistry registry, ScriptPlugin 
     public async Task<TrackPage> LoadChartAsync(string id, int page, CancellationToken ct) =>
         ReadPage(await registry.InvokeAsync(plugin, "getChart", ct, id, Math.Max(1, page)), Math.Max(1, page));
 
-    public string QualityLabel(string id) => (CataloguePlatform != null ? LxMusicResolver.QualityLabel(id) :
-        Qualities.FirstOrDefault(option => option.Id == id)?.Name) ?? id;
+    public string QualityLabel(string id) => CataloguePlatform is { } platform
+        ? Resolver?.LxQualityOptions?.GetValueOrDefault(platform)?.FirstOrDefault(q => q.Id == id)?.Name
+            ?? ScriptQualities.Label(id)
+        : Qualities.FirstOrDefault(q => q.Id == id)?.Name ?? id;
+
+    public string TrackQualityLabel(TrackItem track, string id)
+    {
+        var song = ScriptQualities.TrackList(track.ProviderData.GetValueOrDefault());
+        var declared = song.Rows().FirstOrDefault(q => q.Str("id", q.Str("type")) == id);
+        return declared.Str("name", declared.Str("label", QualityLabel(id)));
+    }
 
     public Task<IReadOnlyList<QualityOption>> GetDefaultQualitiesAsync(CancellationToken ct) =>
         CataloguePlatform is { } platform
@@ -362,25 +396,16 @@ internal sealed class ScriptMusicProvider(ScriptRegistry registry, ScriptPlugin 
     public Task<IReadOnlyList<QualityOption>?> GetTrackQualitiesAsync(TrackItem track, CancellationToken ct)
     {
         var data = track.ProviderData.GetValueOrDefault();
-        if (!plugin.Supports("getMediaSource") && data.Str("lxSource").Length > 0)
+        if (CataloguePlatform != null && data.Str("lxSource").Length > 0)
             return registry.LxPlayback.GetTrackQualitiesAsync(track, ct);
-        if (data.Get("qualities") is not { ValueKind: JsonValueKind.Array } declared)
-            return Task.FromResult<IReadOnlyList<QualityOption>?>(null);
-        var available = ScriptRegistry.ReadQualityOptions(declared)
-            .Select(option => option.Name == option.Id ? option with { Name = QualityLabel(option.Id) } : option)
-            .ToArray();
+        IReadOnlyList<QualityOption>? available = data.Get("qualities") is { ValueKind: JsonValueKind.Array } declared
+            ? ScriptQualities.Read(declared, Qualities)
+            : Qualities.Count > 0 ? Qualities : null;
         return Task.FromResult<IReadOnlyList<QualityOption>?>(available);
     }
 
-    public async Task<TrackPage> SearchAsync(string query, int page, CancellationToken ct)
-    {
-        var result = ReadPage(await registry.InvokeAsync(plugin, "search", ct, query, page), page);
-        // Standalone catalogue scripts can also return tracks delegated to the current LX resolver.
-        if (CataloguePlatform == null && !plugin.Supports("getMediaSource") &&
-            registry.ActiveLxResolver?.DisabledLxPlatforms is { Length: > 0 } disabled)
-            result.Tracks.RemoveAll(track => disabled.Contains(track.ProviderData.GetValueOrDefault().Str("lxSource")));
-        return result;
-    }
+    public async Task<TrackPage> SearchAsync(string query, int page, CancellationToken ct) =>
+        ReadPage(await registry.InvokeAsync(plugin, "search", ct, query, page), page);
 
     public async Task<TrackPage> LoadPlaylistAsync(string id, int page, CancellationToken ct)
     {
@@ -392,7 +417,10 @@ internal sealed class ScriptMusicProvider(ScriptRegistry registry, ScriptPlugin 
         return ReadPage(await registry.InvokeAsync(plugin, "getPlaylist", ct, id, page), page);
     }
 
-    public async Task<MediaStream> ResolveAsync(TrackItem track, string quality, CancellationToken ct)
+    public Task<MediaStream> ResolveAsync(TrackItem track, string quality, CancellationToken ct) =>
+        ResolveAsync(track, quality, ct, strict: false);
+
+    internal async Task<MediaStream> ResolveAsync(TrackItem track, string quality, CancellationToken ct, bool strict)
     {
         var info = new
         {
@@ -400,26 +428,43 @@ internal sealed class ScriptMusicProvider(ScriptRegistry registry, ScriptPlugin 
             duration = track.DurationMs / 1000.0, artwork = track.CoverUrl, data = track.ProviderData
         };
         string? requested = quality == MediaIdentity.DefaultQuality ? null : quality;
-        var result = new MediaStream(null, Error: "缺少与此曲目匹配的播放或洛雪取链脚本");
+        var result = new MediaStream(null, Error: "此音源未提供播放地址");
         if (plugin.Supports("getMediaSource"))
         {
-            result = ReadStream(await registry.InvokeAsync(plugin, "getMediaSource", ct, info, requested));
-            if (result.Url != null) return result;
-            if (requested != null)
+            var available = await GetTrackQualitiesAsync(track, ct);
+            string? type = requested;
+            if (available != null)
+            {
+                if (type != null && !available.Any(q => q.Id == type))
+                {
+                    if (strict) return new(null, Error: "当前歌曲不支持所选音质");
+                    type = null;
+                }
+                // Keep the v1 null = auto contract unless the script opts into ranking.
+                if (type == null && available.Any(q => q.Priority.HasValue || q.ManualOnly))
+                {
+                    type = ScriptQualities.Best(available)?.Id;
+                    if (type == null) return new(null, Error: "请手动选择音质");
+                }
+            }
+            result = ReadStream(await registry.InvokeAsync(plugin, "getMediaSource", ct, info, type));
+            if (result.Url != null || (strict && requested != null)) return result;
+            if (type != null)
             {
                 var fallback = ReadStream(await registry.InvokeAsync(plugin, "getMediaSource", ct, info, null));
                 if (fallback.Url != null) return fallback;
             }
         }
 
-        return track.ProviderData.GetValueOrDefault().Str("lxSource").Length == 0 ? result :
-            await registry.LxPlayback.ResolveAsync(track, requested, ct);
+        return CataloguePlatform == null || track.ProviderData.GetValueOrDefault().Str("lxSource").Length == 0 ? result :
+            await registry.LxPlayback.ResolveAsync(track, requested, ct, strict);
     }
 
-    private static MediaStream ReadStream(JsonElement value)
+    internal static MediaStream ReadStream(JsonElement value, string? lxPlatform = null)
     {
         string url = value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : value.Str("url");
-        if (!SourceHttp.TryUri(url, out var uri)) return new(null, Error: "插件没有返回可播放的 HTTPS 地址");
+        if ((lxPlatform != null && url.Length > 2048) || !SourceHttp.TryUri(url.Trim(), out var uri, allowHttp: lxPlatform != null))
+            return new(null, Error: lxPlatform == null ? "插件没有返回可播放的 HTTPS 地址" : "洛雪脚本没有返回有效的 HTTP 或 HTTPS 播放地址");
 
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (value.Get("headers") is { ValueKind: JsonValueKind.Object } declared)
@@ -428,8 +473,9 @@ internal sealed class ScriptMusicProvider(ScriptRegistry registry, ScriptPlugin 
                     property.Value.GetString() is { } header && SourceHttp.IsMediaHeader(property.Name, header))
                     headers[property.Name] = header;
         DateTimeOffset? expires = DateTimeOffset.TryParse(value.Str("expiresAt"), out var expiration) ? expiration : null;
-        return new(uri.AbsoluteUri, value.Str("quality") is { Length: > 0 } quality ? quality : null,
-            Headers: headers, Expires: expires);
+        string quality = value.Str("quality");
+        return new(uri.AbsoluteUri, ScriptQualities.ValidId(quality) ? quality : null,
+            Headers: headers.Count > 0 ? headers : null, Expires: expires, LxPlatform: lxPlatform);
     }
 
     public async Task<LyricText?> GetLyricsAsync(TrackItem track, CancellationToken ct)

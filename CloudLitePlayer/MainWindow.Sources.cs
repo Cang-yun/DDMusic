@@ -15,7 +15,7 @@ namespace CloudLitePlayer;
 public partial class MainWindow
 {
     private readonly BilibiliApiClient _bilibili = new();
-    private readonly ScriptRegistry _scripts = new();
+    private readonly ScriptRegistry _scripts;
     private readonly LocalLibrary _library = new();
     private readonly LyricsMatcher _lyricsMatcher = new();
     private readonly AudioTransport _audioTransport = new();
@@ -37,8 +37,8 @@ public partial class MainWindow
         if (FindSource(_settings.BrowseProvider) is not { CanSearch: true } source)
         {
             source = _bilibili;
-            if (ScriptRegistry.CatalogueIds().Contains(_settings.BrowseProvider) &&
-                _scripts.Providers().FirstOrDefault(p => p.CataloguePlatform is not null and not "qs") is { } alternative)
+            if (_settings.BrowseProvider != MediaIdentity.Bilibili &&
+                _scripts.Providers().FirstOrDefault(p => p.CanSearch && p.CataloguePlatform != "qs") is { } alternative)
                 source = alternative;
             _settings.BrowseProvider = source.Id;
         }
@@ -66,7 +66,7 @@ public partial class MainWindow
         }
 
         var platforms = _scripts.EnabledLxPlatforms().ToArray();
-        if (platforms.Length > 0 && _scripts.ActiveLxResolver is { } resolver)
+        if (platforms.Length > 0 && _scripts.EnabledLx is { } resolver)
         {
             MenuDivider(menu);
             MenuHeading(menu, resolver.Name);

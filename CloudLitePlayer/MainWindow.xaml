@@ -3328,6 +3328,7 @@
                                                         <ColumnDefinition Width="*"/>
                                                         <ColumnDefinition Width="Auto"/>
                                                         <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
                                                     </Grid.ColumnDefinitions>
                                                     <StackPanel Margin="4,6,10,6" VerticalAlignment="Center">
                                                         <TextBlock Text="{Binding Plugin.Name}" TextTrimming="CharacterEllipsis"
@@ -3339,7 +3340,11 @@
                                                             VerticalAlignment="Center" Background="{DynamicResource ThemeSurfaceBrush}"
                                                             Visibility="{Binding HasAction, Converter={StaticResource BoolToVis}}"
                                                             Style="{StaticResource IconButtonStyle}" Click="OpenInstalledSource_Click"/>
-                                                    <Button Grid.Column="2" Content="···" Tag="{Binding Plugin}" Width="30" Height="28" FontSize="16"
+                                                    <CheckBox Grid.Column="2" Tag="{Binding Plugin}" Margin="6,0,6,0" VerticalAlignment="Center"
+                                                              IsChecked="{Binding Plugin.Enabled, Mode=OneWay}" Click="SourceEnabled_Click"
+                                                              ToolTip="{Binding ToggleLabel}" AutomationProperties.Name="{Binding ToggleLabel}"
+                                                              Style="{StaticResource MinimalToggleSwitchStyle}"/>
+                                                    <Button Grid.Column="3" Content="···" Tag="{Binding Plugin}" Width="30" Height="28" FontSize="16"
                                                             ToolTip="音源选项" AutomationProperties.Name="音源选项"
                                                             Style="{StaticResource MoreIconButtonStyle}" Click="InstalledSourceOptions_Click"/>
                                                 </Grid>

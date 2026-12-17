@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using CloudLitePlayer.Models;
 
 namespace CloudLitePlayer.Services;
@@ -9,9 +10,7 @@ public class AppSettings
 {
     public static string CurrentAppVersion => AppInfo.Version;
     public bool CheckUpdatesAtStartup { get; set; } = true;
-    public DateOnly? LastUpdateCheck { get; set; }
     public string IgnoredUpdateVersion { get; set; } = "";
-    public bool RemindUpdateOnNextStart { get; set; }
 
     public string LastSeenVersion { get; set; } = string.Empty;
     // "CinematicCover"（流光氛围）或 "DominantBlur"（主色纯晕）
@@ -47,7 +46,10 @@ public class AppSettings
     public int LastPlayMode { get; set; } = 0;
     public Dictionary<string, string> SourceQualities { get; set; } = new(StringComparer.Ordinal);
     public string BrowseProvider { get; set; } = MediaIdentity.Bilibili;
-    public string? ActiveLxResolverId { get; set; }
+    // Read the old preference once when normalizing a multi-source index.
+    [JsonPropertyName("ActiveLxResolverId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LegacyResolverId { get; set; }
     public bool ShowLyricsTranslation { get; set; } = true;
 
     // 桌面歌词独立保存显示选项；沿用旧键以保留已有窗口位置和锁定状态。

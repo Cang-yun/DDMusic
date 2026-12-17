@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -17,69 +17,51 @@ internal static class ScriptHost
 
     public static async Task<JsonElement> CallAsync(Request request, CancellationToken ct, string? executable = null)
     {
-        string exe = executable ?? Environment.ProcessPath ?? throw new InvalidOperationException("无法启动插件进程");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        var start = new ProcessStartInfo(exe)
-        {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
-            RedirectStandardOutput = true, StandardInputEncoding = new UTF8Encoding(false),
-            StandardOutputEncoding = new UTF8Encoding(false)
-        };
-        if (executable == null && Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-            start.ArgumentList.Add(Environment.GetCommandLineArgs()[0]);
-        start.ArgumentList.Add(Argument);
-        using var worker = Process.Start(start) ?? throw new InvalidOperationException("无法启动插件进程");
-        try
-        {
-            await worker.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request, Json).AsMemory(), timeout.Token);
-            worker.StandardInput.Close();
-            string? line = await worker.StandardOutput.ReadLineAsync(timeout.Token);
-            if (line == null || line.Length > 4 * MaxSourceBytes)
-                throw new InvalidOperationException("插件进程没有返回有效结果");
-            var reply = JsonSerializer.Deserialize<Reply>(line, Json);
-            if (!string.IsNullOrWhiteSpace(reply?.Error)) throw new InvalidOperationException(reply.Error);
-            return reply?.Value ?? default;
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            throw new TimeoutException("插件执行超时");
-        }
-        finally
-        {
-            if (!worker.HasExited)
-            {
-                try { worker.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { }
-            }
-        }
+        string line = await ScriptWorkers.SendAsync(JsonSerializer.Serialize(request, Json), ct, executable)
+            .ConfigureAwait(false);
+        if (line.Length > 4 * MaxSourceBytes) throw new InvalidOperationException("插件进程没有返回有效结果");
+        var reply = JsonSerializer.Deserialize<Reply>(line, Json);
+        if (!string.IsNullOrWhiteSpace(reply?.Error)) throw new InvalidOperationException(reply.Error);
+        return reply?.Value ?? default;
     }
 
     public static async Task RunAsync()
     {
         using var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
-        using var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(14));
-        Reply reply;
-        try
+        using var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+        // Reuse the process and cookie-free connections. Every call still gets a clean JS realm,
+        // its own deadline, memory limit and request headers. EOF also ends an orphaned worker.
+        using var client = SourceHttp.CreateClient();
+        while (await input.ReadLineAsync() is { } line)
         {
-            var request = JsonSerializer.Deserialize<Request>(await input.ReadLineAsync(timeout.Token) ?? "", Json)
-                ?? throw new InvalidDataException("插件请求无效");
-            if (Encoding.UTF8.GetByteCount(request.Code) > MaxSourceBytes)
-                throw new InvalidDataException("插件文件超过 1 MB");
-            var value = await ExecuteAsync(request, timeout.Token);
-            reply = new(value, null);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(14));
+            Reply reply;
+            try
+            {
+                var request = JsonSerializer.Deserialize<Request>(line, Json)
+                    ?? throw new InvalidDataException("插件请求无效");
+                if (Encoding.UTF8.GetByteCount(request.Code) > MaxSourceBytes)
+                    throw new InvalidDataException("插件文件超过 1 MB");
+                var value = await ExecuteCoreAsync(request, timeout.Token, client);
+                reply = new(value, null);
+            }
+            catch (Exception error)
+            {
+                reply = new(null, error.Message[..Math.Min(error.Message.Length, 240)]);
+            }
+            finally { await timeout.CancelAsync(); }
+            await output.WriteLineAsync(JsonSerializer.Serialize(reply, Json));
         }
-        catch (Exception error)
-        {
-            reply = new(null, error.Message[..Math.Min(error.Message.Length, 240)]);
-        }
-        await output.WriteLineAsync(JsonSerializer.Serialize(reply, Json));
     }
 
     internal static async Task<JsonElement> ExecuteAsync(Request request, CancellationToken ct)
     {
         using var client = SourceHttp.CreateClient();
+        return await ExecuteCoreAsync(request, ct, client);
+    }
+
+    private static async Task<JsonElement> ExecuteCoreAsync(Request request, CancellationToken ct, HttpClient client)
+    {
         using var engine = new Engine(options =>
         {
             options.ExperimentalFeatures = ExperimentalFeature.TaskInterop;
@@ -91,6 +73,7 @@ internal static class ScriptHost
             options.Constraints.PromiseTimeout = TimeSpan.FromSeconds(12);
         });
 
+        int throttled = 0;
         engine.SetValue("__request", new Func<string, string, bool, Task<string>>(async (url, payload, lxRequest) =>
         {
             try
@@ -113,6 +96,8 @@ internal static class ScriptHost
                 deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Clamp(options.Int("timeout", 10000), 250, 12000)));
                 using var response = await SourceHttp.SendAsync(client, url, deadline.Token, options.Str("method", "GET"), body, headers,
                     contentType: form ? "application/x-www-form-urlencoded" : "application/json", allowHttp: lxRequest, lxRequest: lxRequest);
+                if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+                    Interlocked.Exchange(ref throttled, 1);
                 if (!lxRequest)
                 {
                     string text = await SourceHttp.ReadTextAsync(response.Content, 2 * MaxSourceBytes, deadline.Token);
@@ -152,11 +137,34 @@ internal static class ScriptHost
         engine.SetValue("__isLx", request.Lx);
         await engine.ExecuteAsync(Prelude, cancellationToken: ct);
         await engine.ExecuteAsync(request.Code, cancellationToken: ct);
-        var result = await engine.EvaluateAsync("Promise.resolve(__dispatch(__method, __args, __isLx)).then(x => JSON.stringify(x ?? null))",
-            cancellationToken: ct);
-        string json = result.AsString();
+        // Some scripts turn an HTTP 429 into a generic failure. Let them try a backup,
+        // but keep the rate-limit signal if the operation still fails.
+        const string busy = "音源请求过于频繁（429）";
+        string json;
+        try
+        {
+            var result = await engine.EvaluateAsync("Promise.resolve(__dispatch(__method, __args, __isLx)).then(x => JSON.stringify(x ?? null))",
+                cancellationToken: ct);
+            json = result.AsString();
+        }
+        catch (Exception e) when (e is not OutOfMemoryException && !ct.IsCancellationRequested && Volatile.Read(ref throttled) != 0)
+        {
+            throw new InvalidOperationException(busy, e);
+        }
         if (json.Length > 4 * MaxSourceBytes) throw new InvalidDataException("插件返回的数据过大");
         using var document = JsonDocument.Parse(json);
+        if (Volatile.Read(ref throttled) != 0)
+        {
+            var value = document.RootElement;
+            bool empty = request.Method switch
+            {
+                "search" => !(value.ValueKind == JsonValueKind.Array ? value : value.Get("tracks")).Rows().Any(),
+                "getMediaSource" or "musicUrl" => string.IsNullOrWhiteSpace(value.ValueKind == JsonValueKind.String
+                    ? value.GetString() : value.Str("url")),
+                _ => false
+            };
+            if (empty) throw new InvalidOperationException(busy);
+        }
         return document.RootElement.Clone();
     }
 
@@ -203,6 +211,7 @@ internal static class ScriptHost
         let lxInfo = null;
         const lx = Object.freeze({
           env: 'desktop',
+          features: Object.freeze({ musicUrlObject: true }),
           EVENT_NAMES: Object.freeze({request:'request', inited:'inited', updateAlert:'updateAlert'}),
           utils: Object.freeze({ buffer, crypto: Object.freeze({ md5: value => md5(String(value)),
             randomBytes: size => buffer.from(randomBytes(size), 'binary') }) }),

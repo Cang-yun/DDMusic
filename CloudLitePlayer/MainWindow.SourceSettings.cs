@@ -46,9 +46,9 @@ public partial class MainWindow
 
     private void RefreshInstalledSources()
     {
-        string? active = _scripts.ActiveLxResolver?.Id;
-        var rows = _scripts.Plugins.Select(plugin => new InstalledSourceRow(plugin, plugin.Id == active)).ToArray();
+        var rows = _scripts.Plugins.Select(plugin => new InstalledSourceRow(plugin)).ToArray();
         InstalledSourcesList.ItemsSource = rows;
+        InstalledSourcesList.IsEnabled = _sourceImport == null;
         EmptySourcesText.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         ManageSourcesButton.ToolTip = rows.Length == 0 ? "从网址或文件导入" : $"已安装 {rows.Length} 个脚本";
         ImportSourceFileBtn.IsEnabled = _sourceImport == null;
@@ -95,13 +95,13 @@ public partial class MainWindow
         try
         {
             var plugin = await import(request.Token);
-            SourceChanged(plugin.Id);
-            await RefreshBrowseSourceAsync();
+            if (plugin.Enabled)
+            {
+                SourceChanged(plugin.Id);
+                await RefreshBrowseSourceAsync();
+            }
             SourceUrlBox.Clear();
-            string hint = plugin.Enabled && plugin.Lx
-                ? _scripts.ActiveLxResolver?.Id == plugin.Id ? "可在搜索框左侧切换平台。" : "点击「查看平台」可切换到此脚本。"
-                : "";
-            SetSourceImportStatus($"已导入「{plugin.Name}」。{hint}");
+            SetSourceImportStatus(plugin.Enabled ? $"已导入并启用「{plugin.Name}」。" : $"已导入「{plugin.Name}」，打开右侧开关即可启用。");
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception error) { SetSourceImportStatus(error.Message); }
@@ -130,10 +130,7 @@ public partial class MainWindow
                     await ManagePlatformsAsync(row.Plugin);
                     return;
                 }
-                if (!row.Active) await SelectLxResolverAsync(row.Plugin);
-                // Refreshing the installed rows can replace the button that initiated the request.
-                var target = row.Active ? anchor : InstalledSourcesList;
-                var menu = NewMenu(target);
+                var menu = NewMenu(anchor);
                 MenuHeading(menu, row.Plugin.Name);
                 AddLxPlatformChoices(menu, _scripts.EnabledLxPlatforms(), fromSettings: true);
                 ShowMenu(menu);
@@ -162,8 +159,6 @@ public partial class MainWindow
         MenuHeading(menu, plugin.Name);
         if (plugin is { Lx: true, LxSources.Length: > 0 })
             MenuAction(menu, "平台管理", () => ManagePlatformsAsync(plugin));
-        if (plugin.Enabled && plugin.Lx && _scripts.ActiveLxResolver?.Id != plugin.Id)
-            MenuAction(menu, "设为当前取链脚本", () => SelectLxResolverAsync(plugin));
         if (plugin.ImportUrl is { } url)
             MenuAction(menu, "从原网址更新…", () =>
             {
@@ -173,9 +168,8 @@ public partial class MainWindow
                 SourceUrlBox.SelectAll();
                 return Task.CompletedTask;
             });
-        MenuAction(menu, plugin.Enabled ? "停用" : "启用", () => ChangeInstalledSource(plugin, () => _scripts.SetEnabled(plugin, !plugin.Enabled)));
         MenuAction(menu, "删除…", () => PlayerDialog.Confirm(this, "删除音源", $"删除「{plugin.Name}」？", "删除")
-            ? ChangeInstalledSource(plugin, () => _scripts.Remove(plugin)) : Task.CompletedTask);
+            ? ChangeInstalledSourceAsync(() => _scripts.Remove(plugin)) : Task.CompletedTask);
         ShowMenu(menu);
     }
 
@@ -189,24 +183,36 @@ public partial class MainWindow
         if (selected.SequenceEqual(plugin.SelectedLxPlatforms)) return;
 
         _scripts.SetSelectedLxPlatforms(plugin.Id, selected);
-        InvalidateMatchSources();
-        await RefreshBrowseSourceAsync();
+        if (plugin.Enabled)
+        {
+            InvalidateMatchSources();
+            await RefreshBrowseSourceAsync();
+        }
         RefreshInstalledSources();
         SetSourceImportStatus("");
     }
 
-    private async Task ChangeInstalledSource(ScriptPlugin plugin, Action change)
+    private async void SourceEnabled_Click(object sender, RoutedEventArgs e)
     {
-        change();
-        if (plugin.Lx && _settings.ActiveLxResolverId != _scripts.ActiveLxResolver?.Id)
+        if (sender is not CheckBox { Tag: ScriptPlugin plugin } toggle) return;
+        try { await ChangeInstalledSourceAsync(() => _scripts.SetEnabled(plugin, toggle.IsChecked == true)); }
+        catch (Exception error)
         {
-            _settings.ActiveLxResolverId = _scripts.ActiveLxResolverId = _scripts.ActiveLxResolver?.Id;
-            AppSettingsService.Save(_settings);
+            RefreshInstalledSources();
+            SetSourceImportStatus(error.Message);
         }
-        SourceChanged(plugin.Id);
-        await RefreshBrowseSourceAsync();
+    }
+
+    private async Task ChangeInstalledSourceAsync(Action change)
+    {
+        var previous = _scripts.EnabledSource;
+        change();
         RefreshInstalledSources();
         SetSourceImportStatus("");
+        var current = _scripts.EnabledSource;
+        if (previous?.Id == current?.Id) return;
+        SourceChanged(current?.Id ?? previous!.Id, previous?.Id);
+        await RefreshBrowseSourceAsync();
     }
 
     private async Task RefreshBrowseSourceAsync()
@@ -223,31 +229,26 @@ public partial class MainWindow
         UpdateQualityBadgeTexts();
     }
 
-    private Task SelectLxResolverAsync(ScriptPlugin plugin) =>
-        ChangeInstalledSource(plugin, () => _scripts.ActiveLxResolverId = plugin.Id);
-
-    private sealed record InstalledSourceRow(ScriptPlugin Plugin, bool Active)
+    private sealed record InstalledSourceRow(ScriptPlugin Plugin)
     {
         public string ActionLabel => Plugin.Lx ? (Plugin.SelectedLxPlatforms.Any() ? "查看平台" : "平台管理")
             : Plugin.Supports("search") ? "搜索" : "打开歌单";
         public bool HasAction => Plugin.Enabled && (Plugin.LxSources is { Length: > 0 } ||
             Plugin.Supports("search") || Plugin.Supports("getPlaylist") || Plugin.Supports("importPlaylist"));
+        public string ToggleLabel => (Plugin.Enabled ? "停用" : "启用") + Plugin.Name;
 
         public string Detail
         {
             get
             {
+                string state = Plugin.Enabled ? "已启用" : "已停用";
                 if (Plugin.Lx)
-                {
-                    string state = !Plugin.Enabled ? "已停用" : Active ? "当前取链脚本" : "兼容洛雪协议";
                     return $"{state} · 已选 {Plugin.SelectedLxPlatforms.Count()} / {Plugin.LxSources?.Length ?? 0} 个平台";
-                }
-                var capabilities = new List<string>();
-                if (!Plugin.Enabled) capabilities.Add("已停用");
+                var capabilities = new List<string> { state };
                 if (Plugin.Supports("search")) capabilities.Add("曲库搜索");
                 if (Plugin.Supports("getPlaylist") || Plugin.Supports("importPlaylist")) capabilities.Add("歌单");
                 if (Plugin.Supports("searchLyrics") || Plugin.Supports("getLyric")) capabilities.Add("歌词");
-                if (capabilities.Count == 0) capabilities.Add("播放地址");
+                if (capabilities.Count == 1) capabilities.Add("播放地址");
                 if (Plugin.Version.Length != 0) capabilities.Add(Plugin.Version);
                 return string.Join(" · ", capabilities);
             }

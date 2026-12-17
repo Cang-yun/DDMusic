@@ -163,6 +163,7 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        _scripts = new ScriptRegistry(legacySettings: _settings);
         _settings.CoverCacheLimitMB = ImageCacheService.NormalizeLimit(_settings.CoverCacheLimitMB);
         _imageCache = new ImageCacheService(_settings.CoverCacheLimitMB);
         AsyncImage.CacheService = _imageCache;
@@ -318,7 +319,6 @@ public partial class MainWindow : Window
         RepairFailedToggle.IsChecked = _settings.RepairFailedTracks;
         SkipFailedToggle.IsChecked = _settings.SkipFailedTracks;
         AutoUpdateToggle.IsChecked = _settings.CheckUpdatesAtStartup;
-        _scripts.ActiveLxResolverId = _settings.ActiveLxResolverId;
         _player.PauseFadeMs = _settings.PauseFadeMs;
 
         _settings.UltraLowMemoryMode = false;
@@ -1630,10 +1630,13 @@ public partial class MainWindow : Window
 
             TimeSpan? startPos = startPositionSeconds > 0.5 ? TimeSpan.FromSeconds(startPositionSeconds) : null;
             bool pendingMatch = track.ProviderId == SongIdentity.Pending;
+            bool cachedBeforeStart = !pendingMatch && track.Source == MusicSource.Script &&
+                (HasCachedUrl(track) || _bufferedAudio.ContainsKey(CapturePlaybackKey(track)));
             string? error = pendingMatch ? "未找到可用音源" : await TryStartAsync(track, cts, startPos);
             ct.ThrowIfCancellationRequested();
-            if (error != null && track.Source is MusicSource.Script or MusicSource.Bilibili &&
-                NetworkAvailable && PlaybackProvider(track) != null)
+            if (error != null && NetworkAvailable && (track.Source == MusicSource.Bilibili ||
+                track.Source == MusicSource.Script && ShouldRefreshSource(error, cachedBeforeStart)) &&
+                PlaybackProvider(track) != null)
                 error = await TryStartAsync(track, cts, startPos, refresh: true);
             ct.ThrowIfCancellationRequested();
             if (error != null)
@@ -1646,7 +1649,8 @@ public partial class MainWindow : Window
                 var status = new MatchSearch();
                 if (pendingMatch || _settings.RepairFailedTracks)
                 {
-                    await foreach (var candidate in CandidatesAsync(track, status, ct))
+                    int revision = _matchRevision;
+                    await foreach (var candidate in CandidatesAsync(track, status, ct, forPlayback: true))
                     {
                         ct.ThrowIfCancellationRequested();
                         var originalQueue = _player.Queue.ToArray();
@@ -1656,7 +1660,13 @@ public partial class MainWindow : Window
                         bool started = false;
                         try
                         {
-                            started = await TryStartAsync(candidate, cts, startPos) == null;
+                            var failure = await TryStartAsync(candidate, cts, startPos, replacement: true);
+                            started = failure == null;
+                            if (!started)
+                            {
+                                _streamCache.Remove(CapturePlaybackKey(candidate));
+                                if (Transient(failure)) status.Inconclusive = true;
+                            }
                             ct.ThrowIfCancellationRequested();
                         }
                         finally
@@ -1667,8 +1677,12 @@ public partial class MainWindow : Window
                         metadata.Cancel();
                         try
                         {
-                            ApplyRepair(track, candidate, playing: true);
-                            if (!pendingMatch) ShowToast($"《{track.Name}》已换源至{SourceLabel(candidate)}");
+                            if (_matchRevision == revision)
+                            {
+                                ApplyRepair(track, candidate, playing: true);
+                                if (!pendingMatch) ShowToast($"《{track.Name}》已换源至{SourceLabel(candidate)}");
+                            }
+                            else ShowToast("音源配置已变更，本次换源未写入歌单");
                         }
                         catch (Exception ex) { ShowToast($"已换源，保存失败：{ex.Message}"); }
                         track = candidate;
@@ -1730,7 +1744,7 @@ public partial class MainWindow : Window
     private sealed class OutputUnavailableException : Exception { }
 
     private async Task<string?> TryStartAsync(TrackItem track, CancellationTokenSource cts,
-        TimeSpan? startPos, bool refresh = false)
+        TimeSpan? startPos, bool refresh = false, bool replacement = false)
     {
         var ct = cts.Token;
         try
@@ -1753,16 +1767,20 @@ public partial class MainWindow : Window
                     },
                     async (value, token) =>
                     {
+                        string? rejected = null;
                         bool started = await _player.PlayUrlAsync(track, value.Url!, isLocalFile: track.Source == MusicSource.Local,
                             isValid: () => IsPlaybackCurrent(value.Key), cancellationToken: token,
-                            startPosition: startPos, openStreaming: OpenManagedStream(value, seekable: startPos != null));
+                            startPosition: startPos, openStreaming: OpenManagedStream(value, startPos != null, reason => rejected = reason));
                         token.ThrowIfCancellationRequested();
                         if (started || !IsPlaybackCurrent(value.Key)) return value;
                         if (!_player.OutputReady) throw new OutputUnavailableException();
                         if (track.Source == MusicSource.Local)
                             return value with { Url = null, Error = $"无法播放《{track.Name}》，请检查文件格式或文件是否损坏" };
+                        if (rejected != null) return value with { Url = null, Error = rejected };
                         // 网络开流失败的本地缓冲也属于同一请求，避免错误事件另起流程覆盖新流。
-                        var buffered = await PrepareBufferedPlaybackAsync(track, value, token);
+                        using var fallback = replacement ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+                        fallback?.CancelAfter(TimeSpan.FromSeconds(5));
+                        var buffered = await PrepareBufferedPlaybackAsync(track, value, fallback?.Token ?? token);
                         token.ThrowIfCancellationRequested();
                         if (!IsPlaybackCurrent(buffered.Key)) return buffered;
                         if (string.IsNullOrEmpty(buffered.Url) || !File.Exists(buffered.Url))
@@ -3816,6 +3834,12 @@ public partial class MainWindow : Window
             return;
 
         _isInLowPowerBackground = shouldSleep;
+        ScriptWorkers.SetBackground(shouldSleep);
+        if (shouldSleep)
+        {
+            _playlistCheck?.Cancel();
+            _matchPages?.Clear();
+        }
         bool showDesktopLyrics = IsDesktopLyricsEnabled;
 
         // 统一游戏/全屏/最小化后台低功耗模式：挂起 50ms UI tick、停止全部渲染与动效、释放闲置内存，音频无缝继续播放
@@ -4881,6 +4905,7 @@ public partial class MainWindow : Window
         }
 
         _libraryLifetime.Cancel();
+        ScriptWorkers.SetBackground(true, stopping: true);
         _playlistCheck?.Cancel();
         _trayIcon?.Dispose();
         _trayIcon = null;

@@ -24,6 +24,11 @@ internal static partial class Program
     {
         try
         {
+            if (args is ["--source-workers", var path])
+            {
+                CheckSourceWorkersAsync(Path.GetFullPath(path)).GetAwaiter().GetResult();
+                return 0;
+            }
             // 调度器仍可处理生产资源和绑定，且不会启动真实播放器。
             var hooks = Dispatcher.CurrentDispatcher.Hooks;
             DispatcherHookEventHandler skipStartup = (_, e) =>
@@ -35,6 +40,13 @@ internal static partial class Program
             hooks.OperationPosted -= skipStartup;
             app.InitializeComponent();
             Check(app.Resources.Contains("IconHeartOutlineGeometry"), "production application resources loaded");
+            if (args is ["--source-bench", var executable])
+            {
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+                using var fixture = new WindowFixture();
+                RunSourceBenchmark(fixture.Window, executable);
+                return 0;
+            }
             if (args is ["--desktop-lyrics-check"])
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
@@ -137,7 +149,7 @@ internal static partial class Program
             var imported = registry.ImportAsync(sourceFile, CancellationToken.None);
             PumpUntil(() => imported.IsCompleted);
             var plugin = imported.GetAwaiter().GetResult();
-            registry.Plugins.Add(new("lx-resolver-test", "测试取链脚本", "1.0", ["musicUrl"], [], Lx: true, LxSources: ["local"]));
+            registry.Plugins.Add(new("lx-resolver-test", "测试取链脚本", "1.0", ["musicUrl"], [], Lx: true, Enabled: false, LxSources: ["local"]));
             ((AppSettings)Get(window, "_settings")!).BrowseProvider = plugin.Id;
             Call(window, "LoadDiscoverAsync");
             Check(fixture.Control<Grid>("HeroActionRow").Visibility == Visibility.Collapsed &&
@@ -151,8 +163,9 @@ internal static partial class Program
 
             var rows = fixture.Control<ItemsControl>("InstalledSourcesList").Items.Cast<object>().ToArray();
             Check(rows.Length == 2 && (bool)rows[0].GetType().GetProperty("HasAction")!.GetValue(rows[0])! &&
-                  (string)rows[1].GetType().GetProperty("ActionLabel")!.GetValue(rows[1])! == "查看平台",
-                "installed catalogue offers a search shortcut and a resolver exposes its declared platforms");
+                  !(bool)rows[1].GetType().GetProperty("HasAction")!.GetValue(rows[1])! &&
+                  ((string)rows[1].GetType().GetProperty("Detail")!.GetValue(rows[1])!).StartsWith("已停用"),
+                "the enabled catalogue offers a search shortcut and the disabled source has no separate active state");
             Call(window, "SettingsBack_Click", window, new RoutedEventArgs());
             Check(fixture.Control<ScrollViewer>("PreferencesScroll").Visibility == Visibility.Visible, "source settings return to preferences");
 
@@ -162,8 +175,8 @@ internal static partial class Program
             var choices = buttons.Select(System.Windows.Automation.AutomationProperties.GetName).ToArray();
             Check(choices.Contains("B 站") && choices.Contains(plugin.Name) && !choices.Contains("测试取链脚本"),
                 "the search-box menu lists Bilibili and the imported searchable JS plugin");
-            Check(sourceMenu.Children.OfType<TextBlock>().Any(heading => heading.Text == "测试取链脚本"),
-                "the compatibility group uses the installed script name");
+            Check(!sourceMenu.Children.OfType<TextBlock>().Any(heading => heading.Text == "测试取链脚本"),
+                "a disabled source does not appear in the search menu");
             Check(fixture.Control<TextBlock>("SearchSourceText").Text == plugin.Name, "the search box names the active source");
             buttons.Single(button => System.Windows.Automation.AutomationProperties.GetName(button) == "管理 JS 音源…")
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -192,19 +205,44 @@ internal static partial class Program
             var listBottom = list.TranslatePoint(new Point(0, list.ActualHeight), glass);
             Check(list.ActualHeight > 0 && listBottom.Y < glass.ActualHeight - 8,
                 "installed source actions remain inside the padded dialog after import");
+            using var matcher = new LyricsMatcher();
+            Set(window, "_lyricsMatcher", matcher);
+            Set(window, "_checkedSongs", new Dictionary<long, DateTime>());
+            Set(window, "_streamCache", new Dictionary<PlaybackCacheKey, (MediaStream Stream, DateTimeOffset Until)>());
+            Set(window, "_bufferedAudio", new Dictionary<PlaybackCacheKey, BufferedPlayback>());
+            CheckBox Switch(int index)
+            {
+                LayoutSettings();
+                var row = list.ItemContainerGenerator.ContainerFromIndex(index);
+                var find = typeof(MainWindow).GetMethod("FindDescendant", BindingFlags.NonPublic | BindingFlags.Static)!;
+                return (CheckBox)find.MakeGenericMethod(typeof(CheckBox)).Invoke(null, [row])!;
+            }
+            // Keep the browse provider stable so this fixture never writes the user's preferences.
+            Set(window, "_activeViewKey", "playlist");
+            ((AppSettings)Get(window, "_settings")!).BrowseProvider = MediaIdentity.Bilibili;
+            Check(Switch(0).IsChecked == true && Switch(1).IsChecked == false, "switches reflect persisted enablement");
+            var turnOn = Switch(1);
+            turnOn.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+            turnOn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(Switch(0).IsChecked == false && Switch(1).IsChecked == true &&
+                registry.EnabledSource?.Id == "lx-resolver-test" && registry.Find(plugin.Id) == null,
+                "enabling a source in the manager immediately turns off its predecessor");
+            Set(window, "_activeViewKey", "discover");
             Call(window, "CloseSettings_Click", window, new RoutedEventArgs());
             Check(Get(window, "_isSettingsOpen") is false &&
                   fixture.Control<ScrollViewer>("PreferencesScroll").Visibility == Visibility.Collapsed &&
                   Get(window, "_activeViewKey") is "discover",
                 "closing the direct source manager returns to the original page without opening preferences");
 
-            registry.Plugins[0] = plugin with { Enabled = false };
             fixture.Control<Button>("SourcePickerBtn").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(fixture.Control<StackPanel>("ActionPopupItems").Children.OfType<Button>()
+            Check(sourceMenu.Children.OfType<TextBlock>().Any(heading => heading.Text == "测试取链脚本") &&
+                !sourceMenu.Children.OfType<Button>().Any(button => System.Windows.Automation.AutomationProperties.GetName(button) == plugin.Name) &&
+                fixture.Control<StackPanel>("ActionPopupItems").Children.OfType<Button>()
                 .Any(button => !button.IsEnabled && System.Windows.Automation.AutomationProperties.GetName(button) == "local（仅取链）"),
                 "a declared platform without a catalogue appears with a resolution-only label");
             fixture.Control<Popup>("ActionPopup").IsOpen = false;
-            registry.Plugins[0] = plugin;
+            registry.SetEnabled(plugin, true);
+            ((AppSettings)Get(window, "_settings")!).BrowseProvider = plugin.Id;
 
             fixture.Control<TextBox>("SearchBox").Text = "试搜歌曲";
             fixture.Control<Button>("SearchSubmitBtn").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -220,6 +258,7 @@ internal static partial class Program
             Check(category.Visibility == Visibility.Hidden && subtitle.Visibility == Visibility.Visible,
                 "only the search caption is hidden and its layout space is reserved");
 
+            registry.SetEnabled(registry.Plugins[1], true);
             registry.Plugins[1] = registry.Plugins[1] with
             {
                 LxSources = ["wy", "tx", "kg", "kw", "mg", "qs"],
@@ -237,15 +276,15 @@ internal static partial class Program
             Call(window, "RefreshSourceButton");
             Check(catalogue.Name == "酷狗" && fixture.Control<TextBlock>("SearchSourceText").Text == "酷狗",
                 "the selected search source displays the platform name alone");
-            registry.Plugins.Add(registry.Plugins[1] with { Id = "lx-alternate-test", Name = "另一个脚本" });
-            registry.ActiveLxResolverId = "lx-alternate-test";
+            registry.Plugins.Add(registry.Plugins[1] with { Id = "lx-alternate-test", Name = "另一个脚本", Enabled = false });
+            registry.SetEnabled(registry.Plugins[2], true);
             fixture.Control<Button>("SourcePickerBtn").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(sourceMenu.Children.OfType<TextBlock>().Any(heading => heading.Text == "另一个脚本") &&
                   sourceMenu.Children.OfType<Button>().Any(button => System.Windows.Automation.AutomationProperties.GetName(button) == "酷狗") &&
                   catalogue.Name == "酷狗",
                 "changing the active script changes the group heading and preserves the plain platform name");
             fixture.Control<Popup>("ActionPopup").IsOpen = false;
-            registry.ActiveLxResolverId = registry.Plugins[1].Id;
+            registry.SetEnabled(registry.Plugins[1], true);
 
             using var library = new LocalLibrary(Path.Combine(directory.FullName, "ui-library.db"));
             long playlistId = library.Create("沉浸页来曲");
@@ -281,8 +320,15 @@ internal static partial class Program
             };
             Check(QualityChoices(lxTrack).SequenceEqual(new[] { "最高可用", "MP3 128 kbps", "FLAC 24-bit" }),
                 "the playback popup shows the intersection of LX script and current recording qualities");
-            Check(QualityChoices(result).SequenceEqual(new[] { "最高可用" }),
-                "tracks without quality metadata show automatic selection without guessed options");
+            registry.Plugins[1] = registry.Plugins[1] with
+            {
+                LxQualityOptions = new() { ["kg"] = [new("128k", "标准"), new("master+", "母带增强"), new("fx", "环绕", ManualOnly: true)] }
+            };
+            Check(QualityChoices(lxTrack).SequenceEqual(new[] { "最高可用", "标准", "母带增强", "环绕" }),
+                "the playback popup includes custom named and manual tiers missing from catalogue types");
+            registry.SetEnabled(plugin, true);
+            Check(QualityChoices(result).SequenceEqual(new[] { "最高可用", "aac", "flac" }),
+                "ordinary JS falls back to the script declaration when the track has no quality list");
             result.ProviderData = System.Text.Json.JsonSerializer.SerializeToElement(new { qualities = new[] { "aac" } });
             Check(QualityChoices(result).SequenceEqual(new[] { "最高可用", "aac" }),
                 "ordinary JS can publish specific quality options for a track");

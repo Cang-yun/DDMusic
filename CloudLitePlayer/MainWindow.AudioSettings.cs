@@ -13,19 +13,29 @@ public partial class MainWindow
     private CancellationTokenSource? _startingTrackCts;
     private int _qualityRevision;
     private string? _workingAudioFile;
-    private Func<CancellationToken, int>? OpenManagedStream(PlaybackResolution resolution, bool seekable = false) =>
+    private Func<CancellationToken, int>? OpenManagedStream(PlaybackResolution resolution, bool seekable = false,
+        Action<string>? rejected = null) =>
         resolution.Stream is not { } stream ? null :
         stream.BilibiliCdn || seekable
             ? ct => _audioTransport.OpenSeekableDecoder(stream, ct)
-            : ct => _audioTransport.OpenStreamingDecoder(stream, ct);
+            : ct => _audioTransport.OpenStreamingDecoder(stream, ct, rejected);
 
-    private string GetPreferredQuality(string provider) =>
-        _settings.SourceQualities.TryGetValue(provider, out var quality) ? quality : MediaIdentity.DefaultQuality;
+    private static string PreferenceKey(IMusicProvider provider) =>
+        provider is ScriptMusicProvider script ? script.PreferenceKey : provider.Id;
 
-    private static string QualityName(IMusicProvider? provider, string? id) => id switch
+    private string GetPreferredQuality(string id, IMusicProvider? provider)
+    {
+        if (provider != null && _settings.SourceQualities.TryGetValue(PreferenceKey(provider), out var quality))
+            return quality;
+        // Before per-script preferences, every resolver on a platform shared one setting.
+        return _settings.SourceQualities.GetValueOrDefault(id, MediaIdentity.DefaultQuality);
+    }
+
+    private static string QualityName(IMusicProvider? provider, string? id, TrackItem? track) => id switch
     {
         null => "未播放",
         MediaIdentity.DefaultQuality => "最高可用",
+        _ when provider is ScriptMusicProvider script && track != null => script.TrackQualityLabel(track, id),
         _ => provider?.QualityLabel(id) ?? id
     };
 
@@ -35,7 +45,7 @@ public partial class MainWindow
         var id = track?.ProviderId ?? _settings.BrowseProvider;
         var provider = track == null ? FindSource(id) : PlaybackProvider(track);
         if (SettingsQualityButton == null) return;
-        string desired = QualityName(provider, GetPreferredQuality(id));
+        string desired = QualityName(provider, GetPreferredQuality(id, provider), track);
         bool known = track != null && _actualQualityTrackId == track.Id && _actualQualitySource == track.Source;
         var format = track != null ? _player.DescribeAudio(track) : null;
         BigQualityBadge.IsHitTestVisible = track?.Source != MusicSource.Local;
@@ -48,7 +58,7 @@ public partial class MainWindow
             LyricsActionsBtn.Visibility = BigAddToPlaylistBtn.Visibility = Visibility.Visible;
             return;
         }
-        string? reported = known && _actualTrackQuality != null ? QualityName(provider, _actualTrackQuality) : null;
+        string? reported = known && _actualTrackQuality != null ? QualityName(provider, _actualTrackQuality, track) : null;
         string? badge = reported ?? format?.Badge;
         string actual = reported != null && format != null ? $"{reported} · {format.Value.Details}" :
             reported ?? format?.Details ?? "未播放";
@@ -130,23 +140,26 @@ public partial class MainWindow
     private void AddQualityChoices(Panel menu, IMusicProvider source, IReadOnlyList<QualityOption> options,
         Func<bool>? isCurrent = null)
     {
+        string selected = GetPreferredQuality(source.Id, source);
         foreach (var quality in new[] { new QualityOption(MediaIdentity.DefaultQuality, "最高可用") }.Concat(options))
         {
             MenuAction(menu, quality.Name, () => isCurrent?.Invoke() == false ? Task.CompletedTask : ChangeQualityAsync(source, quality.Id),
-                isSelected: GetPreferredQuality(source.Id) == quality.Id);
+                isSelected: selected == quality.Id);
         }
     }
 
     private async Task ChangeQualityAsync(IMusicProvider source, string quality)
     {
-        bool affectsCurrent = _player.CurrentTrack?.ProviderId == source.Id;
-        if (GetPreferredQuality(source.Id) == quality)
+        string preference = PreferenceKey(source);
+        bool affectsCurrent = _player.CurrentTrack is { } current && current.ProviderId == source.Id &&
+            PlaybackProvider(current) is { } active && PreferenceKey(active) == preference;
+        if (GetPreferredQuality(source.Id, source) == quality && _qualityChangeCts == null &&
+            (!affectsCurrent || _actualTrackQuality == quality)) return;
+
+        void SavePreference()
         {
-            if (!affectsCurrent || _actualTrackQuality == quality || _qualityChangeCts != null) return;
-        }
-        else
-        {
-            _settings.SourceQualities[source.Id] = quality;
+            if (_settings.SourceQualities.GetValueOrDefault(preference) == quality) return;
+            _settings.SourceQualities[preference] = quality;
             AppSettingsService.Save(_settings);
         }
         if (affectsCurrent)
@@ -159,6 +172,7 @@ public partial class MainWindow
         InvalidatePlaybackArtifacts(source.Id);
         if (!affectsCurrent || _startingTrackCts != null || _player.CurrentTrack is not { } track)
         {
+            SavePreference();
             UpdateQualityBadgeTexts();
             return;
         }
@@ -174,8 +188,9 @@ public partial class MainWindow
             ReferenceEquals(_player.CurrentTrack, track);
         try
         {
-            var result = await PlaybackPreparation.PrepareAsync(() => CapturePlaybackKey(track),
-                (key, token) => ResolvePlayUrlAsync(track, key, token),
+            // Keep the previous preference if opening the chosen stream fails or is cancelled.
+            var result = await PlaybackPreparation.PrepareAsync(() => CapturePlaybackKey(track) with { Quality = quality },
+                (key, token) => ResolveStreamAsync(track, key, token, forceRefresh: false, strictQuality: true),
                 async (value, token) =>
                 {
                     var prepared = value;
@@ -214,13 +229,14 @@ public partial class MainWindow
                 return;
             }
             switched = true;
+            SavePreference();
             _actualQualityTrackId = track.Id;
             _actualQualitySource = track.Source;
             _actualTrackQuality = result.ActualQuality;
-            string actual = result.ActualQuality != null ? QualityName(source, result.ActualQuality) :
+            string actual = result.ActualQuality != null ? QualityName(source, result.ActualQuality, track) :
                 _player.DescribeAudio(track)?.Badge ?? "已接入新音轨";
-            if (track.Source == MusicSource.Bilibili && quality != MediaIdentity.DefaultQuality && result.ActualQuality != quality)
-                ShowToast($"此视频返回 {actual}，目标为 {QualityName(source, quality)}");
+            if (quality != MediaIdentity.DefaultQuality && result.ActualQuality != null && result.ActualQuality != quality)
+                ShowToast($"实际返回 {actual}，目标为 {QualityName(source, quality, track)}");
             else
                 ShowToast(actual);
             _ = PrefetchNextTrackUrlAsync();
@@ -242,7 +258,8 @@ public partial class MainWindow
         ? _scripts?.ForTrack(track) : FindSource(track.ProviderId);
 
     private PlaybackCacheKey CapturePlaybackKey(TrackItem track) => new(track.Source, track.Id,
-        GetPreferredQuality(track.ProviderId), _playbackRevisions.Get(track.ProviderId), track.ProviderId,
+        GetPreferredQuality(track.ProviderId, track.Source == MusicSource.Script ? PlaybackProvider(track) : null),
+        _playbackRevisions.Get(track.ProviderId), track.ProviderId,
         track.Source == MusicSource.Bilibili ? _bilibili.SessionRevision : -1) { ResolverId = track.ResolverId };
 
     private bool IsPlaybackCurrent(PlaybackCacheKey key) => _playbackRevisions.IsCurrent(key) &&
@@ -251,17 +268,19 @@ public partial class MainWindow
     private void InvalidateMatchSources()
     {
         ++_matchRevision;
+        _matchPages?.Clear();
         _checkedSongs.Clear();
         _playlistCheck?.Cancel();
     }
 
-    private void SourceChanged(string providerId)
+    private void SourceChanged(string providerId, string? previousId = null)
     {
         InvalidateMatchSources();
         InvalidatePlaybackArtifacts(providerId);
-        if (providerId.StartsWith("lx-", StringComparison.Ordinal))
+        if (previousId != null && previousId != providerId) InvalidatePlaybackArtifacts(previousId);
+        if (providerId.StartsWith("lx-", StringComparison.Ordinal) || previousId?.StartsWith("lx-", StringComparison.Ordinal) == true)
         {
-            foreach (string id in ScriptRegistry.CatalogueIds().Concat(_scripts.Providers().Select(provider => provider.Id)).Distinct())
+            foreach (string id in ScriptRegistry.CatalogueIds())
                 InvalidatePlaybackArtifacts(id);
         }
         _lyricsMatcher.ClearMisses();
@@ -288,8 +307,23 @@ public partial class MainWindow
         _player.InvalidateStalePreload();
     }
 
-    private async Task<PlaybackResolution> ResolvePlayUrlAsync(TrackItem track, PlaybackCacheKey key,
-        CancellationToken ct, bool forceRefresh = false)
+    private Task<PlaybackResolution> ResolvePlayUrlAsync(TrackItem track, PlaybackCacheKey key,
+        CancellationToken ct, bool forceRefresh = false) =>
+        ResolveStreamAsync(track, key, ct, forceRefresh, strictQuality: false);
+
+    private SharedRequests<(PlaybackCacheKey, bool, bool), PlaybackResolution>? _streamRequests;
+
+    private Task<PlaybackResolution> ResolveStreamAsync(TrackItem track, PlaybackCacheKey key,
+        CancellationToken ct, bool forceRefresh, bool strictQuality)
+    {
+        if (track.Source != MusicSource.Script)
+            return FetchStreamAsync(track, key, ct, forceRefresh, strictQuality);
+        return (_streamRequests ??= new()).RunAsync((key, forceRefresh, strictQuality),
+            token => FetchStreamAsync(track, key, token, forceRefresh, strictQuality), ct);
+    }
+
+    private async Task<PlaybackResolution> FetchStreamAsync(TrackItem track, PlaybackCacheKey key,
+        CancellationToken ct, bool forceRefresh, bool strictQuality)
     {
         if (track.Source == MusicSource.Local)
             return await Task.Run(() => LocalMusic.Resolve(track, key), ct);
@@ -301,9 +335,12 @@ public partial class MainWindow
             stream = hit.Stream;
         else
         {
-            stream = source == _bilibili
-                ? await _bilibili.ResolveAsync(track, key.Quality, ct, forceRefresh)
-                : await source.ResolveAsync(track, key.Quality, ct);
+            stream = source switch
+            {
+                BilibiliApiClient bili => await bili.ResolveAsync(track, key.Quality, ct, forceRefresh),
+                ScriptMusicProvider script => await script.ResolveAsync(track, key.Quality, ct, strictQuality),
+                _ => await source.ResolveAsync(track, key.Quality, ct)
+            };
             ct.ThrowIfCancellationRequested();
             if (stream.Url != null && IsPlaybackCurrent(key))
             {

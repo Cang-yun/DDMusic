@@ -48,10 +48,19 @@ public class AudioPlayerService : IDisposable
     internal bool EnsureOutput() => _engine.EnsureOutput();
     public bool HasLoadedTrack(TrackItem track) => _engine.HasLoadedTrack(track);
 
-    public void ReplaceQueueTrack(TrackItem from, TrackItem to)
+    public void ReplaceQueueTracks(IEnumerable<(TrackItem Old, TrackItem Next)> changes)
+    {
+        bool changed = false;
+        foreach (var (from, to) in changes) changed |= ReplaceQueueEntry(from, to);
+        if (!changed) return;
+        InvalidatePreload();
+        PlaybackOrderChanged?.Invoke();
+    }
+
+    private bool ReplaceQueueEntry(TrackItem from, TrackItem to)
     {
         int index = _queue.FindIndex(t => t.Id == from.Id && t.Source == from.Source);
-        if (index < 0) return;
+        if (index < 0) return false;
         int duplicate = _queue.FindIndex(t => t.Id == to.Id && t.Source == to.Source);
         if (duplicate >= 0 && duplicate != index)
         {
@@ -60,8 +69,7 @@ public class AudioPlayerService : IDisposable
             if (_currentIndex > index) _currentIndex--;
         }
         else _queue[index] = to;
-        InvalidatePreload();
-        PlaybackOrderChanged?.Invoke();
+        return true;
     }
 
     public TrackItem? SelectAfterFailure(ISet<long> failed)

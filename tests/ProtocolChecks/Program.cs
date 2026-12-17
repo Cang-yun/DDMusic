@@ -55,6 +55,7 @@ await AlbumChecks.RunAsync(args.Contains("--album-live"), Check, ct);
 if (args.Contains("--album-live")) return;
 await PlaylistExchangeChecks.Run(Check);
 await PlatformSelectionChecks.RunAsync(Check, ct);
+await ScriptQualityChecks.RunAsync(Check, ct);
 await LyricChecks.RunAsync(args, Check, ct);
 await ChartChecks.RunAsync(args.Contains("--charts-live", StringComparer.Ordinal), Check, ct);
 var storedTrack = new SavedTrackSnapshot
@@ -337,12 +338,18 @@ if (bundleIndex >= 0)
             .Replace("https://example.org/", "http://example.org/", StringComparison.Ordinal), ct);
         var catalogue = await registry.ImportAsync(catalogueFile, ct);
         var resolver = await registry.ImportAsync(resolverFile, ct);
-        registry.ActiveLxResolverId = resolver.Id;
+        registry.SetEnabled(catalogue, true);
         var provider = registry.Find(catalogue.Id)!;
         var result = (await provider.SearchAsync("配套曲库", 1, ct)).Tracks.Single();
         var resolved = await provider.ResolveAsync(result, "320k", ct);
-        Check(provider.CanSearch && registry.Find(resolver.Id) == null && result.Name == "配套曲库" &&
-              resolved.Url == "http://example.org/320k", "search-only catalogue accepts HTTP playback from the active LX script");
+        Check(provider.CanSearch && registry.EnabledLx == null && result.Name == "配套曲库" && resolved.Url == null,
+            "a standalone catalogue cannot invoke a disabled LX script");
+        registry.SetEnabled(resolver, true);
+        Check(registry.Find(catalogue.Id) == null && registry.EnabledSource?.Id == resolver.Id &&
+              (await registry.LxPlayback.ResolveAsync(result, "320k", ct)).Url == "http://example.org/320k",
+            "the enabled LX script handles its own platform metadata");
+        try { await provider.SearchAsync("已停用", 1, ct); throw new Exception("stale source executed"); }
+        catch (InvalidOperationException) { Check(true, "a stale search reference cannot invoke a disabled JS source"); }
     }
     finally
     {

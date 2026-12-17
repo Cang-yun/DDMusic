@@ -184,31 +184,37 @@ internal sealed partial class LocalLibrary
 
     // Move the foreign-key dependent cover before removing the old identity. A destination
     // already in the playlist is merged, never duplicated. No history of old sources is kept.
-    public int ReplaceTrack(TrackItem old, TrackItem replacement)
+    public int ReplaceTrack(TrackItem old, TrackItem replacement) => ReplaceTracks([(old, replacement)])[0];
+
+    public int[] ReplaceTracks(IReadOnlyList<(TrackItem Old, TrackItem Next)> changes)
     {
-        replacement.UnavailableReason = null;
-        string payload = JsonSerializer.Serialize(replacement);
-        int changed = 0;
+        int[] counts = new int[changes.Count];
         Database.RunInTransaction(() =>
         {
+            for (int i = 0; i < changes.Count; i++)
+                counts[i] = Replace(changes[i].Old, changes[i].Next);
+        });
+        return counts;
+
+        int Replace(TrackItem old, TrackItem replacement)
+        {
+            replacement.UnavailableReason = null;
+            string payload = JsonSerializer.Serialize(replacement);
             if (SongIdentity.Same(old, replacement))
-            {
-                changed = Database.Execute("UPDATE playlist_track SET track=? WHERE provider=? AND item=?", payload, old.ProviderId, old.ItemId);
-                return;
-            }
+                return Database.Execute("UPDATE playlist_track SET track=? WHERE provider=? AND item=?", payload, old.ProviderId, old.ItemId);
             Database.Execute("""
                 INSERT OR IGNORE INTO playlist_track(playlist_id,provider,item,track,position)
                 SELECT playlist_id,?,?,?,position FROM playlist_track WHERE provider=? AND item=?
                 """, replacement.ProviderId, replacement.ItemId, payload, old.ProviderId, old.ItemId);
             Database.Execute("UPDATE playlist_cover SET provider=?,item=? WHERE provider=? AND item=?",
                 replacement.ProviderId, replacement.ItemId, old.ProviderId, old.ItemId);
-            changed = Database.Execute("DELETE FROM playlist_track WHERE provider=? AND item=?", old.ProviderId, old.ItemId);
-            if (changed == 0) return;
+            int changed = Database.Execute("DELETE FROM playlist_track WHERE provider=? AND item=?", old.ProviderId, old.ItemId);
+            if (changed == 0) return 0;
             Database.Execute("UPDATE playlist_track SET track=? WHERE provider=? AND item=?", payload, replacement.ProviderId, replacement.ItemId);
             if (GetLyric(old) is { Bound: 1, Value: { } lyric } saved)
                 SaveLyric(replacement, lyric, saved.OffsetMs, true);
             Database.Execute("DELETE FROM lyric WHERE provider=? AND item=?", old.ProviderId, old.ItemId);
-        });
-        return changed;
+            return changed;
+        }
     }
 }

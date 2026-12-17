@@ -9,6 +9,22 @@ dotnet run --project tests/UiChecks/UiChecks.csproj -c Release
 dotnet run --project tests/TaskbarChecks/TaskbarChecks.csproj -c Release
 ~~~
 
+### 音源测速与进程回收
+
+使用单独的 Windows 发布目录，避免正在使用的播放器干扰进程统计。以下命令只用临时歌单和测试脚本，无需导入个人音源、登录账号或连接音乐服务。
+
+~~~powershell
+$stage = Join-Path $env:TEMP ("DDMusic-bench-" + [guid]::NewGuid())
+dotnet publish CloudLitePlayer/CloudLitePlayer.csproj -c Release -p:PublishProfile=WindowsSetup -o $stage
+$exe = Join-Path $stage '咚咚音乐.exe'
+1..3 | ForEach-Object { dotnet run --project tests/UiChecks -c Release -- --source-bench $exe }
+dotnet run --project tests/UiChecks -c Release -- --source-workers $exe
+~~~
+
+每轮先冷启动匹配一首待修复歌曲，同一洛雪脚本下三个平台的搜索延迟分别为 400、300、100 毫秒，只有第三个返回匹配项。随后在同一会话中将另外 12 首切换到第三个平台。取链延迟为 120 毫秒，短音频请求延迟为 50 毫秒。使用实际脚本进程、匹配算法、音频响应检查和 SQLite 写入，以三轮中位数比较。计时不包含原音源失败前的等待及声卡出声时间。
+
+进程测试检查连续调用的全局变量隔离、取消后的应答、前后台并发上限和空闲回收。常规 UiChecks 另外覆盖限流退避、请求合并、取消和恢复。
+
 使用 `dotnet run --project tests/ProtocolChecks -c Release -- --update-live` 只读检查线上正式版。完整更新演练先运行 `.\packaging\Build-Setup.ps1 -IsolatedTest`，再执行 `.\tests\Test-Update.ps1 -Stage "<Build staging 输出目录>" -Compiler "<ISCC.exe 路径>"`。测试使用本地模拟的发布接口，验证 SHA-256 校验、文件完整性、静默覆盖、重启及数据保留。新版本用写入标记后退出的测试程序代替，无需启动真实播放器。
 
 - ProtocolChecks 验证 JS 与 LX 交互、音质参数、请求约束、混合歌单和歌词绑定。

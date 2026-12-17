@@ -51,6 +51,7 @@ internal static partial class Program
             fixture.Control<TextBox>("SearchBox").Text = "旧搜索词";
 
             // Exercise the same navigation used after the sidebar saves a new source, without writing user settings.
+            registry.SetEnabled(registry.Plugins.Single(p => p.Id == "home-second"), true);
             settings.BrowseProvider = "home-second";
             var switched = (Task)window.GetType().GetMethod("RefreshSelectedSourceAsync", InstanceMembers)!.Invoke(window, [true])!;
             PumpUntil(() => switched.IsCompleted);

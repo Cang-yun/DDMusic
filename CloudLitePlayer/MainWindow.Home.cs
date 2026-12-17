@@ -41,8 +41,7 @@ public partial class MainWindow
         if (_activeViewKey != "discover" || HomeContent == null) return;
         if (FindSource(_settings.BrowseProvider) is { } source)
         {
-            string revision = _scripts.ActiveLxResolver?.Id + "|" +
-                string.Join("|", _scripts.Plugins.Select(p => $"{p.Id}:{p.Version}:{p.Enabled}"));
+            string revision = _scripts.EnabledSource is { } plugin ? $"{plugin.Id}:{plugin.Version}" : "";
             HomeContent.Configure(source, revision, _imageCache);
         }
     }

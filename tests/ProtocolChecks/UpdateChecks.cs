@@ -23,6 +23,8 @@ internal static class UpdateChecks
     private sealed class Feed(byte[] setup) : HttpMessageHandler
     {
         public bool RequestedSetup { get; private set; }
+        public Queue<HttpStatusCode> Failures { get; } = new();
+        public int Checks { get; private set; }
         public bool CorruptSetup { get; set; }
         public CancellationTokenSource? CancelDownload { get; set; }
 
@@ -35,7 +37,11 @@ internal static class UpdateChecks
             string package = $"https://github.com/Cang-yun/DDMusic/releases/download/v{NewVersion}/{UpdatePackage.Setup}";
             HttpContent content;
             if (url == "https://api.github.com/repos/Cang-yun/DDMusic/releases/latest")
+            {
+                Checks++;
+                if (Failures.TryDequeue(out var status)) return Task.FromResult(new HttpResponseMessage(status));
                 content = new StringContent(Metadata(setup, "v" + NewVersion));
+            }
             else if (url == package)
             {
                 RequestedSetup = true;
@@ -50,22 +56,21 @@ internal static class UpdateChecks
     internal static async Task RunAsync(Action<bool, string> check, CancellationToken ct)
     {
         var settings = new AppSettings();
-        var today = new DateOnly(2026, 1, 1);
-        check(UpdatePolicy.ShouldCheck(settings, today), "automatic checks default on");
-        settings.LastUpdateCheck = today;
-        check(!UpdatePolicy.ShouldCheck(settings, today) && UpdatePolicy.ShouldCheck(settings, today.AddDays(1)),
-            "automatic checks run once per day");
+        check(UpdatePolicy.ShouldCheck(settings, false), "automatic checks default on");
+        var previous = AppSettingsService.DeserializeSettings($$"""{"LastUpdateCheck":"{{DateTime.Today:yyyy-MM-dd}}"}""");
+        check(!UpdatePolicy.ShouldCheck(previous, true) && UpdatePolicy.ShouldCheck(previous, false),
+            "a check earlier today does not block a new launch, but a manual check during startup prevents a duplicate");
         UpdatePolicy.Remember(settings, NewVersion, UpdateChoice.Later);
-        check(UpdatePolicy.ShouldCheck(settings, today), "later checks again on the next startup even on the same day");
+        check(UpdatePolicy.ShouldCheck(settings, false), "later checks again on the next startup even on the same day");
         UpdatePolicy.Remember(settings, NewVersion, UpdateChoice.Ignore);
         var persisted = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(settings))!;
-        check(!UpdatePolicy.ShouldCheck(persisted, today) && !UpdatePolicy.ShouldPrompt(persisted, NewVersion, false)
+        check(UpdatePolicy.ShouldCheck(persisted, false) && !UpdatePolicy.ShouldPrompt(persisted, NewVersion, false)
             && UpdatePolicy.ShouldPrompt(persisted, new Version(NewVersion.Major, 0, 1), false)
             && UpdatePolicy.ShouldPrompt(persisted, NewVersion, true), "only automatic prompts for the ignored release stay suppressed");
         UpdatePolicy.Remember(settings, NewVersion, UpdateChoice.Later);
         check(UpdatePolicy.ShouldPrompt(settings, NewVersion, false), "later overrides a prior ignore on manual check");
         settings.CheckUpdatesAtStartup = false;
-        check(!UpdatePolicy.ShouldCheck(settings, today.AddDays(1)) && UpdatePolicy.ShouldPrompt(settings, NewVersion, true),
+        check(!UpdatePolicy.ShouldCheck(settings, false) && UpdatePolicy.ShouldPrompt(settings, NewVersion, true),
             "manual checks remain available with startup checks off");
 
         byte[] sample = [1, 2, 3];
@@ -86,6 +91,15 @@ internal static class UpdateChecks
         var service = new UpdateService(client);
         var candidate = await service.CheckAsync(ct) ?? throw new Exception("Missing next release");
         check(candidate.Version == NewVersion && candidate.Notes == "更新说明" && candidate.Size == 3, "discover newer stable release and notes");
+        feed.Failures.Enqueue(HttpStatusCode.BadGateway);
+        int retries = 0;
+        var recovered = await service.CheckOnStartupAsync(ct, _ => retries++);
+        check(recovered?.Version == NewVersion && retries == 1 && feed.Checks == 3,
+            "a transient startup error retries once and can still offer a release");
+        feed.Failures.Enqueue(HttpStatusCode.TooManyRequests);
+        try { await service.CheckOnStartupAsync(ct, _ => retries++); throw new Exception("rate limit ignored"); }
+        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.TooManyRequests) { }
+        check(retries == 1 && feed.Checks == 4, "rate limited startup checks do not retry");
         string stage = Directory.CreateTempSubdirectory("DDMusic-Update-").FullName;
         try
         {

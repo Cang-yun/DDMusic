@@ -31,7 +31,7 @@ internal interface IMusicProvider
         Task.FromResult<IReadOnlyList<LyricCandidate>>([]);
 }
 
-internal sealed record QualityOption(string Id, string Name);
+internal sealed record QualityOption(string Id, string Name, int? Priority = null, bool ManualOnly = false);
 internal sealed record MusicChart(string Id, string Name);
 internal sealed record TrackPage(List<TrackItem> Tracks, bool HasMore, string? Title = null, int? TotalPages = null);
 internal sealed record MediaStream(string? Url, string? ActualQuality = null, string? Error = null,
