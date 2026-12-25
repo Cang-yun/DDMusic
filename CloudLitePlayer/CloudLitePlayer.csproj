@@ -15,7 +15,7 @@
     <Authors>i-han9</Authors>
     <Company>i-han9</Company>
     <Copyright>Copyright © 2026 i-han9</Copyright>
-    <Version>1.2.4</Version>
+    <Version>1.2.5</Version>
     <Description>$(AssemblyName) · Windows 桌面音乐播放器</Description>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>

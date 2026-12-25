@@ -2181,6 +2181,8 @@ public partial class MainWindow : Window
         _taskbarPreview.SetArtwork(track, bmp);
         MiniCoverImage.BeginAnimation(OpacityProperty, new DoubleAnimation(0.55, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
 
+        var immersiveStretch = track.Source == MusicSource.Local && bmp.Width != bmp.Height
+            ? Stretch.Uniform : stretch;
         if (_isLyricsViewOpen && BigCoverImage.Source != null && !ReferenceEquals(BigCoverImage.Source, bmp))
         {
             BigCoverPrevImage.Stretch = BigCoverImage.Stretch;
@@ -2196,11 +2198,11 @@ public partial class MainWindow : Window
             BigCoverPrevScale.BeginAnimation(ScaleTransform.ScaleXProperty, prevShrink);
             BigCoverPrevScale.BeginAnimation(ScaleTransform.ScaleYProperty, prevShrink);
 
-            SetImmersiveArtwork(bmp, stretch);
+            SetImmersiveArtwork(bmp, immersiveStretch);
             BigCoverImage.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(340)) { EasingFunction = ease });
             var nextZoom = new DoubleAnimation(0.93, 1.0, TimeSpan.FromMilliseconds(420))
             {
-                EasingFunction = stretch == Stretch.Uniform
+                EasingFunction = immersiveStretch == Stretch.Uniform
                     ? ease : new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.16 }
             };
             BigCoverNextScale.BeginAnimation(ScaleTransform.ScaleXProperty, nextZoom);
@@ -2212,7 +2214,7 @@ public partial class MainWindow : Window
         {
             BigCoverPrevImage.Source = null;
             BigCoverPrevImage.Opacity = 0;
-            SetImmersiveArtwork(bmp, stretch);
+            SetImmersiveArtwork(bmp, immersiveStretch);
             BigCoverImage.BeginAnimation(OpacityProperty, new DoubleAnimation(0.55, 1.0, TimeSpan.FromMilliseconds(280)) { EasingFunction = ease });
         }
 
