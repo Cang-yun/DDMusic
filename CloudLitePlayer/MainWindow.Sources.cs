@@ -310,12 +310,37 @@ public partial class MainWindow
         _localPlaylistId = id;
         _activeViewKey = $"local_{id}";
         var tracks = _library.Tracks(id);
+        if (_settings.PlaylistNewestFirst) tracks.Reverse();
         ShowTrackView(playlist.Name, "", FindPlaylistCover(playlist, tracks));
         LocalPlaylistActionsBtn.Visibility = Visibility.Visible;
         ReplaceCurrentTracks(tracks);
         UpdateNavIndicators();
         if (IsLoaded && _libraryLifetime != null) _ = CheckOpenedPlaylistAsync(id, tracks);
         return Task.CompletedTask;
+    }
+
+    private void UpdatePlaylistOrderButton()
+    {
+        PlaylistOrderButton.Visibility = _localPlaylistId > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_localPlaylistId <= 0) return;
+        bool newest = _settings.PlaylistNewestFirst;
+        PlaylistOrderDirection.ScaleY = newest ? -1 : 1;
+        PlaylistOrderButton.ToolTip = newest
+            ? "我的歌单 · 最新加入在前，点击切换为最早加入在前"
+            : "我的歌单 · 最早加入在前，点击切换为最新加入在前";
+    }
+
+    private void PlaylistOrder_Click(object sender, RoutedEventArgs e)
+    {
+        if (_localPlaylistId <= 0) return;
+        _settings.PlaylistNewestFirst = !_settings.PlaylistNewestFirst;
+        if (!_initializingSettings) AppSettingsService.Save(_settings);
+        UpdatePlaylistOrderButton();
+
+        // Rebind a new list so WPF refreshes the row numbers without changing the playing queue.
+        _allTracksInView = _allTracksInView.AsEnumerable().Reverse().ToList();
+        ApplyPlaylistFilter(PlaylistFilterBox.Text);
+        ResetTracksScrollToTop();
     }
 
     private async void CreatePlaylist_Click(object sender, RoutedEventArgs e)
@@ -491,13 +516,14 @@ public partial class MainWindow
         if (_localPlaylistId > LocalLibrary.FavoritesId)
         {
             long id = _localPlaylistId;
+            int up = _settings.PlaylistNewestFirst ? 1 : -1;
             MenuAction(menu, "上移一位", async () =>
             {
-                if (_library.Move(id, track, -1)) await LibraryChangedAsync(id);
+                if (_library.Move(id, track, up)) await LibraryChangedAsync(id);
             });
             MenuAction(menu, "下移一位", async () =>
             {
-                if (_library.Move(id, track, 1)) await LibraryChangedAsync(id);
+                if (_library.Move(id, track, -up)) await LibraryChangedAsync(id);
             });
             MenuAction(menu, "从本歌单移除", async () =>
             {

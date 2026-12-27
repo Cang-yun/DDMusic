@@ -78,6 +78,8 @@ internal static partial class Program
                 "separate groups and a shared compact rail");
             var track = folder.Tracks.Single(t => t.ExternalId == path);
             var list = fixture.Control<ListBox>("TracksListBox");
+            var order = fixture.Control<Button>("PlaylistOrderButton");
+            Check(order.Visibility == Visibility.Collapsed, "folder playlists keep their own order");
             track.IsPlaying = true;
             LayoutPreview((FrameworkElement)window.Content, 1160, 740);
             var container = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(track);
@@ -223,6 +225,28 @@ internal static partial class Program
                 "background rescans never replace the user's current playlist");
             library.Add(mine.Id, alternative);
             Call(window, "DisplayLocalPlaylistAsync", mine.Id);
+            Check(order.Visibility == Visibility.Visible && list.Items.Cast<TrackItem>().First().Id == track.Id,
+                "personal playlists initially show earlier additions first");
+            var filter = fixture.Control<TextBox>("PlaylistFilterBox");
+            filter.Text = track.Name;
+            order.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(list.Items.Cast<TrackItem>().Single() is { Index: 2 } filtered && filtered.Id == track.Id &&
+                  filter.Text == track.Name && fixture.Control<ScaleTransform>("PlaylistOrderDirection").ScaleY == -1,
+                "sorting preserves the filter and assigns full-playlist row numbers");
+            var persisted = AppSettingsService.DeserializeSettings(System.Text.Json.JsonSerializer.Serialize(Get(window, "_settings")));
+            Check(persisted.PlaylistNewestFirst && library.Tracks(mine.Id).First().Id == track.Id,
+                "the shared order survives settings serialization without rewriting saved tracks");
+            Set(window, "_settings", persisted);
+            library.Add(LocalLibrary.FavoritesId, alternative);
+            Call(window, "RefreshLocalPlaylists");
+            Call(window, "DisplayLocalPlaylistAsync", LocalLibrary.FavoritesId);
+            Check(list.Items.Cast<TrackItem>().First() is { Index: 1 } first && first.Id == alternative.Id &&
+                  order.Visibility == Visibility.Visible, "favorites use the same preference for newly liked songs");
+            order.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Call(window, "DisplayLocalPlaylistAsync", mine.Id);
+            Check(list.Items.Cast<TrackItem>().First().Id == track.Id &&
+                  fixture.Control<ScaleTransform>("PlaylistOrderDirection").ScaleY == 1,
+                "changing order in favorites also restores the original custom playlist order");
             Call(window, "ApplyPlaylistCover", mine, alternative);
             var updated = ((ObservableCollection<PlaylistItem>)Get(window, "_createdPlaylists")!).Single(p => p.Id == mine.Id);
             Check(updated.CoverUrl == alternative.CoverUrl && updated.IsActive && folder.CoverUrl == track.CoverUrl &&

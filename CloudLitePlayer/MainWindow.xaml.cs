@@ -1189,6 +1189,7 @@ public partial class MainWindow : Window
         SearchArtistsList.ItemsSource = null;
         TrackHeaderPanel.Visibility = Visibility.Visible;
         TrackListView.Visibility = Visibility.Visible;
+        UpdatePlaylistOrderButton();
         HeroActionRow.Visibility = Visibility.Visible;
         PlaylistFilterBorder.Visibility = Visibility.Visible;
         ViewTitleText.Text = title;

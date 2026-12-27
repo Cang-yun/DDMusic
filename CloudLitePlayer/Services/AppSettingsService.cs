@@ -20,6 +20,7 @@ public class AppSettings
     public bool GlassQualityUserCustomized { get; set; } = false;
     public bool EnableAmbientMotion { get; set; } = true;
     public bool IsSidebarCollapsed { get; set; } = false;
+    public bool PlaylistNewestFirst { get; set; }
     public bool EnableCoverRhythm { get; set; } = false;
     public bool EnableLyricsVisualizer { get; set; } = true;
     public bool EnableLyricBlur { get; set; } = true;
