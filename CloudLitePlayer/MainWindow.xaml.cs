@@ -2667,7 +2667,7 @@ public partial class MainWindow : Window
 
     private void UpdateActiveLyric(TimeSpan pos)
     {
-        if (_lyrics.Count == 0)
+        if (_lyrics.Count == 0 || !_lyrics[0].IsTimed)
             return;
 
         int newIndex = -1;
@@ -2803,7 +2803,7 @@ public partial class MainWindow : Window
 
     private void LyricLine_Click(object sender, MouseButtonEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.Tag is LyricLine line)
+        if (sender is FrameworkElement fe && fe.Tag is LyricLine { IsTimed: true } line)
         {
             _manualScrollUntil = DateTime.MinValue;
             SeekCurrentTrack(line.Time);

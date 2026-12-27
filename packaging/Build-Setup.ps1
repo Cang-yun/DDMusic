@@ -34,5 +34,13 @@ $options = @("/Qp", "/DPayload=$payload")
 if ($IsolatedTest) { $options += @("/DIsolatedTest", "/O$stage") }
 & $Compiler @options (Join-Path $PSScriptRoot "DDMusic.iss")
 if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
+$output = if ($IsolatedTest) { $stage } else { Join-Path $root "artifacts" }
+$setup = Get-Item -LiteralPath (Join-Path $output "DDMusic-Setup-win-x64.exe")
+$manifest = [ordered]@{
+    version = ([version]$project.Project.PropertyGroup.Version).ToString(3)
+    size = $setup.Length
+    sha256 = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+[IO.File]::WriteAllText((Join-Path $output "update.json"), ($manifest | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
 if ($IsolatedTest) { New-Item -ItemType File -Path (Join-Path $stage "isolated-test.flag") | Out-Null }
 Write-Output "Build staging: $stage"

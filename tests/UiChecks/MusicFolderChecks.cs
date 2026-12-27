@@ -126,7 +126,7 @@ internal static partial class Program
             PumpUntil(() => fixture.Control<TextBlock>("LiveDiskCacheText").Text.Contains("已用"));
             Check(fixture.Control<TextBlock>("CoverLimitText").Text == "500 MB" &&
                   fixture.Control<Button>("ClearCoverButton").IsEnabled, "settings expose a 500 MB limit and clear button");
-            var lyric = LocalMusic.SidecarAsync(track, CancellationToken.None);
+            var lyric = LocalMusic.ReadLyricsAsync(track, CancellationToken.None);
             AwaitPreview(lyric);
             Check(lyric.Result?.Source == "本地 LRC", "same-name lyric file");
             Call(window, "ToggleLocalLikeAsync", track);

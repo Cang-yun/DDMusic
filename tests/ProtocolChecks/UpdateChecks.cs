@@ -25,6 +25,13 @@ internal static class UpdateChecks
         public bool RequestedSetup { get; private set; }
         public Queue<HttpStatusCode> Failures { get; } = new();
         public int Checks { get; private set; }
+        public int GiteeChecks { get; private set; }
+        public int GiteeDownloads { get; private set; }
+        public int GitHubDownloads { get; private set; }
+        public bool GiteeUnavailable { get; set; }
+        public bool CorruptGitee { get; set; }
+        public bool GiteeCurrent { get; set; }
+        public string? Manifest { get; set; }
         public bool CorruptSetup { get; set; }
         public CancellationTokenSource? CancelDownload { get; set; }
 
@@ -35,18 +42,39 @@ internal static class UpdateChecks
                 throw new InvalidOperationException("Unexpected update headers");
             string url = request.RequestUri!.AbsoluteUri;
             string package = $"https://github.com/Cang-yun/DDMusic/releases/download/v{NewVersion}/{UpdatePackage.Setup}";
+            string gitee = $"https://gitee.com/leavesrain/DDMusic/releases/download/v{NewVersion}/";
             HttpContent content;
-            if (url == "https://api.github.com/repos/Cang-yun/DDMusic/releases/latest")
+            if (url == "https://gitee.com/api/v5/repos/leavesrain/DDMusic/releases/latest")
+            {
+                GiteeChecks++;
+                if (GiteeUnavailable) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+                content = new StringContent(JsonSerializer.Serialize(new
+                {
+                    tag_name = GiteeCurrent ? "v" + AppSettings.CurrentAppVersion : "v" + NewVersion,
+                    body = "更新说明",
+                    assets = new[] { new { name = UpdatePackage.Setup }, new { name = "update.json" } }
+                }));
+            }
+            else if (url == gitee + "update.json")
+            {
+                content = new StringContent(Manifest ?? JsonSerializer.Serialize(new
+                {
+                    version = NewVersion.ToString(), size = setup.Length, sha256 = Convert.ToHexString(SHA256.HashData(setup))
+                }));
+            }
+            else if (url == "https://api.github.com/repos/Cang-yun/DDMusic/releases/latest")
             {
                 Checks++;
                 if (Failures.TryDequeue(out var status)) return Task.FromResult(new HttpResponseMessage(status));
                 content = new StringContent(Metadata(setup, "v" + NewVersion));
             }
-            else if (url == package)
+            else if (url == package || url == gitee + UpdatePackage.Setup)
             {
                 RequestedSetup = true;
+                if (url == package) GitHubDownloads++;
+                else GiteeDownloads++;
                 CancelDownload?.Cancel();
-                content = new ByteArrayContent(CorruptSetup ? new byte[setup.Length] : setup);
+                content = new ByteArrayContent(CorruptSetup || (url != package && CorruptGitee) ? new byte[setup.Length] : setup);
             }
             else throw new InvalidOperationException("Unexpected update URL " + url);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
@@ -90,16 +118,32 @@ internal static class UpdateChecks
         using var client = new HttpClient(feed);
         var service = new UpdateService(client);
         var candidate = await service.CheckAsync(ct) ?? throw new Exception("Missing next release");
-        check(candidate.Version == NewVersion && candidate.Notes == "更新说明" && candidate.Size == 3, "discover newer stable release and notes");
+        check(candidate.Version == NewVersion && candidate.Notes == "更新说明" && candidate.Size == 3 &&
+              feed.GiteeChecks == 1 && feed.Checks == 0, "Gitee release and manifest work without GitHub");
+        feed.GiteeCurrent = true;
+        check(await service.CheckAsync(ct) == null && feed.Checks == 0, "current Gitee release needs no manifest or GitHub");
+        feed.GiteeCurrent = false;
+        foreach (string manifest in new[] { "invalid", "{}", """{"version":"1.0.0","size":3,"sha256":"abc"}""",
+            $$"""{"version":"{{NewVersion}}","size":3,"sha256":"abc"}""" })
+        {
+            feed.Manifest = manifest;
+            int before = feed.Checks;
+            check(await service.CheckAsync(ct) == candidate && feed.Checks == before + 1, "invalid Gitee manifest falls back to GitHub");
+        }
+        feed.Manifest = null;
+        feed.GiteeUnavailable = true;
+        int prior = feed.Checks;
+        check(await service.CheckAsync(ct) == candidate && feed.Checks == prior + 1, "GitHub works while Gitee is unavailable");
         feed.Failures.Enqueue(HttpStatusCode.BadGateway);
         int retries = 0;
         var recovered = await service.CheckOnStartupAsync(ct, _ => retries++);
-        check(recovered?.Version == NewVersion && retries == 1 && feed.Checks == 3,
+        check(recovered?.Version == NewVersion && retries == 1 && feed.Checks == prior + 3,
             "a transient startup error retries once and can still offer a release");
         feed.Failures.Enqueue(HttpStatusCode.TooManyRequests);
         try { await service.CheckOnStartupAsync(ct, _ => retries++); throw new Exception("rate limit ignored"); }
         catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.TooManyRequests) { }
-        check(retries == 1 && feed.Checks == 4, "rate limited startup checks do not retry");
+        check(retries == 1 && feed.Checks == prior + 4, "rate limited startup checks do not retry");
+        feed.GiteeUnavailable = false;
         string stage = Directory.CreateTempSubdirectory("DDMusic-Update-").FullName;
         try
         {
@@ -117,10 +161,23 @@ internal static class UpdateChecks
             catch (InvalidDataException) { }
             check(!feed.RequestedSetup, "reject downgrades before downloading");
             await service.DownloadAsync(candidate, stage, new Progress<int>(), ct);
-            check(File.ReadAllBytes(Path.Combine(stage, UpdatePackage.Setup)).SequenceEqual(sample) &&
-                Directory.EnumerateFiles(stage).Count() == 1, "a single release asset with a matching SHA-256 is sufficient");
+            string setup = Path.Combine(stage, UpdatePackage.Setup);
+            check(File.ReadAllBytes(setup).SequenceEqual(sample) && feed.GiteeDownloads == 1 &&
+                feed.GitHubDownloads == 0, "download from Gitee first");
+            File.Delete(setup);
+            feed.CorruptGitee = true;
+            await service.DownloadAsync(candidate, stage, new Progress<int>(), ct);
+            check(File.ReadAllBytes(setup).SequenceEqual(sample) && feed.GiteeDownloads == 2 &&
+                feed.GitHubDownloads == 1 && Directory.EnumerateFiles(stage).Count() == 1,
+                "discard corrupt primary and verify the same version and digest on GitHub");
+            File.Delete(setup);
+            using var cancel = new CancellationTokenSource();
+            feed.CancelDownload = cancel;
+            try { await service.DownloadAsync(candidate, stage, new Progress<int>(), cancel.Token); throw new Exception("Cancellation ignored"); }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            check(feed.GitHubDownloads == 1, "cancelled downloads never switch sources");
         }
-        finally { File.Delete(Path.Combine(stage, UpdatePackage.Setup)); Directory.Delete(stage); }
+        finally { Directory.Delete(stage, true); }
     }
 
     // Only run in the temporary fixture created by Test-Update.ps1.

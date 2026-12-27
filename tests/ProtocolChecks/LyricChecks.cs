@@ -76,8 +76,72 @@ internal static class LyricChecks
               .DesktopLyrics.FontFamily == "Microsoft YaHei UI", "explicit YaHei UI selections on new builds survive a restart");
     }
 
+    private static async Task CheckLocalLyricsAsync(Action<bool, string> check, CancellationToken ct)
+    {
+        var folder = Directory.CreateTempSubdirectory("DDMusic-Lyrics-");
+        try
+        {
+            string path = Path.Combine(folder.FullName, "local.wav");
+            using (var wav = new BinaryWriter(File.Create(path)))
+            {
+                wav.Write("RIFF"u8); wav.Write(36 + 16000); wav.Write("WAVEfmt "u8); wav.Write(16);
+                wav.Write((short)1); wav.Write((short)1); wav.Write(8000); wav.Write(16000);
+                wav.Write((short)2); wav.Write((short)16); wav.Write("data"u8); wav.Write(16000);
+                wav.Write(new byte[16000]);
+            }
+            void Tag(string text)
+            {
+                using var song = TagLib.File.Create(path);
+                song.Tag.Lyrics = text;
+                song.Save();
+            }
+            Tag("[00:00.35]内嵌");
+            var track = LocalMusic.Scan(folder.FullName, null, ct).Single().Value.Track;
+            using var library = new LocalLibrary(Path.Combine(folder.FullName, "test.db"));
+            int requests = 0;
+            Task<LocalLibrary.SavedLyric?> Load() => LyricsMatcher.ResolveAsync(track, library, () =>
+            {
+                requests++;
+                return Task.FromResult<LyricText?>(new("[00:00]联网", Source: "测试源"));
+            }, ct);
+
+            library.SaveLyric(track, new("[00:00]旧缓存", Source: "旧源"), 0, false);
+            var embedded = (await Load())?.Value;
+            check(embedded?.Source == "内嵌歌词" && LrcParser.ForPlayback(embedded, 0).Single().Time.TotalMilliseconds == 350 &&
+                requests == 0, "embedded synchronized lyrics beat an automatic online cache without searching");
+            string sidecar = Path.ChangeExtension(path, ".lrc");
+            File.WriteAllText(sidecar, "[00:00]外置");
+            check((await Load())?.Value?.Source == "本地 LRC" && requests == 0, "a new sidecar takes priority over embedded lyrics");
+            File.WriteAllText(sidecar, "[00:00]暂无歌词");
+            Tag("第一行\n第二行");
+            var plain = LrcParser.ForPlayback((await Load())?.Value, 0);
+            check(plain is [{ Text: "第一行", IsTimed: false }, { Text: "第二行", IsTimed: false }] &&
+                requests == 0, "plain embedded text is readable offline without invented timestamps");
+            Tag("[00:00]暂无歌词");
+            check((await Load())?.Value?.Source == "测试源" && requests == 1, "missing usable local lyrics triggers a search");
+            check((await Load())?.Value?.Source == "测试源" && requests == 1, "a valid cached search avoids repeat requests");
+            using (var song = TagLib.File.Create(path))
+            {
+                var tag = (TagLib.Id3v2.Tag)song.GetTag(TagLib.TagTypes.Id3v2, true);
+                tag.AddFrame(new TagLib.Id3v2.SynchronisedLyricsFrame("", "eng", TagLib.Id3v2.SynchedTextType.Lyrics)
+                {
+                    Format = TagLib.Id3v2.TimestampFormat.AbsoluteMilliseconds,
+                    Text = [new(250, "SYLT")]
+                });
+                song.Save();
+            }
+            check(LrcParser.ForPlayback((await Load())?.Value, 0) is [{ Text: "SYLT" } line] &&
+                line.Time.TotalMilliseconds == 250 && requests == 1, "ID3 SYLT timestamps stay in milliseconds");
+            library.SaveLyric(track, new("[00:00]手动", Source: "手动选择"), 200, true);
+            check(await Load() is { Bound: 1, OffsetMs: 200, Value.Source: "手动选择" } && requests == 1,
+                "explicit lyrics and timing adjustments override automatic local matches");
+        }
+        finally { folder.Delete(true); }
+    }
+
     internal static async Task RunAsync(string[] args, Action<bool, string> check, CancellationToken ct)
     {
+        await CheckLocalLyricsAsync(check, ct);
         CheckDesktopTiming(check);
         using var matcher = new LyricsMatcher();
         var video = new TrackItem

@@ -611,29 +611,9 @@ public partial class MainWindow
         if (track.ProviderId.Length == 0 || track.ItemId.Length == 0) return [];
         try
         {
-            var saved = _library.GetLyric(track);
-            var lyric = saved?.Value;
-            if (track.Source == MusicSource.Local && saved?.Bound != 1 &&
-                (lyric == null || lyric.Source == "本地 LRC") && await LocalMusic.SidecarAsync(track, ct) is { } sidecar)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (sidecar != lyric) _library.SaveLyric(track, sidecar, 0, false);
-                saved = _library.GetLyric(track);
-                lyric = saved?.Value ?? sidecar;
-            }
-            if (lyric == null || (saved?.Bound == 0 && !LyricsMatcher.IsUsable(lyric)))
-            {
-                lyric = await _lyricsMatcher.FindAsync(track, PlaybackProvider(track),
-                    _lyricsMatcher.Sources(_scripts), ct);
-                ct.ThrowIfCancellationRequested();
-                if (lyric != null)
-                {
-                    _library.SaveLyric(track, lyric, 0, false);
-                    saved = _library.GetLyric(track);
-                    lyric = saved?.Value ?? lyric;
-                }
-            }
-            return ParseLyric(lyric, saved?.OffsetMs ?? 0);
+            var saved = await LyricsMatcher.ResolveAsync(track, _library, () =>
+                _lyricsMatcher.FindAsync(track, PlaybackProvider(track), _lyricsMatcher.Sources(_scripts), ct), ct);
+            return LrcParser.ForPlayback(saved?.Value, saved?.OffsetMs ?? 0);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return []; }
         catch (Exception error)
@@ -641,13 +621,6 @@ public partial class MainWindow
             DiagnosticLogger.Warn("Lyrics", error.GetType().Name);
             return [];
         }
-    }
-
-    private static List<LyricLine> ParseLyric(LyricText? lyric, int offset)
-    {
-        var lines = LrcParser.Parse(lyric?.Lyric, lyric?.Translation);
-        foreach (var line in lines) line.Time = TimeSpan.FromMilliseconds(Math.Max(0, line.Time.TotalMilliseconds + offset));
-        return lines;
     }
 
     private async Task SelectLyricsAsync(TrackItem track)
@@ -670,8 +643,8 @@ public partial class MainWindow
         var previous = _library.GetLyric(track);
         ShowToast("正在重新匹配歌词…");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var lyric = await _lyricsMatcher.FindAsync(track, PlaybackProvider(track),
-            _lyricsMatcher.Sources(_scripts), timeout.Token, force: true);
+        var lyric = await LocalMusic.ReadLyricsAsync(track, timeout.Token) ??
+            await _lyricsMatcher.FindAsync(track, PlaybackProvider(track), _lyricsMatcher.Sources(_scripts), timeout.Token, force: true);
         if (lyric == null) { ShowToast("未找到更合适的同步歌词"); return; }
         // A manual selection made during a network request always wins.
         var saved = _library.GetLyric(track);

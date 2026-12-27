@@ -27,6 +27,30 @@ internal sealed partial class LyricsMatcher : IDisposable
         return sources;
     }
 
+    internal static async Task<LocalLibrary.SavedLyric?> ResolveAsync(TrackItem track, LocalLibrary library,
+        Func<Task<LyricText?>> searchOnline, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var saved = library.GetLyric(track);
+        if (saved?.Bound == 1) return saved;
+
+        var lyric = await LocalMusic.ReadLyricsAsync(track, ct);
+        ct.ThrowIfCancellationRequested();
+        var cached = saved?.Value;
+        if (lyric == null)
+        {
+            // A removed local file or tag must not survive as a stale automatic match.
+            if (cached != null && cached.Source is not (LocalMusic.SidecarSource or LocalMusic.EmbeddedSource) &&
+                IsUsable(cached)) return saved;
+            lyric = await searchOnline();
+            ct.ThrowIfCancellationRequested();
+        }
+        if (lyric == null) return null;
+        if (lyric != cached) library.SaveLyric(track, lyric, 0, false);
+        // A manual selection made while reading the file or searching still wins.
+        return library.GetLyric(track);
+    }
+
     public async Task<LyricText?> FindAsync(TrackItem track, IMusicProvider? origin,
         IReadOnlyList<LyricSource> sources, CancellationToken ct, bool force = false)
     {
@@ -205,6 +229,11 @@ internal sealed partial class LyricsMatcher : IDisposable
         var lines = LrcParser.Parse(text.Lyric);
         return lines.Count > 0 && (lines.Count > 4 || !lines.Any(line => Placeholder().IsMatch(line.Text)));
     }
+
+    internal static bool IsPlainText(string text) =>
+        !string.IsNullOrWhiteSpace(text) && !Placeholder().IsMatch(text) &&
+        text.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Any(line => !line.StartsWith('[') && line.Any(char.IsLetterOrDigit));
 
     internal static double Distance(LyricQuery query, LyricCandidate row) =>
         query.DurationSeconds > 0 && row.DurationSeconds > 0

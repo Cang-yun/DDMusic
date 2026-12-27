@@ -125,6 +125,11 @@ public partial class MainWindow
     {
         if (_desktopLyricsWindow?.IsVisible != true) return;
         _desktopLyricIndex = -1;
+        if (_lyrics.Count > 0 && !_lyrics[0].IsTimed)
+        {
+            _desktopLyricsWindow.SetLyricsList([], track);
+            return;
+        }
         try
         {
             var saved = _lyrics.Count > 0 && track != null ? _library.GetLyric(track) : null;
@@ -140,6 +145,7 @@ public partial class MainWindow
 
     private void UpdateDesktopLyricPosition(TimeSpan pos)
     {
+        if (_lyrics.Count > 0 && !_lyrics[0].IsTimed) return;
         // The desktop overlay uses the audio clock, including seeks and user offsets.
         if (_desktopLyricIndex >= _lyrics.Count ||
             (_desktopLyricIndex >= 0 && _lyrics[_desktopLyricIndex].Time > pos) ||

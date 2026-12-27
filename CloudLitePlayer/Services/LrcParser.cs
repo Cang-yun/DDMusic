@@ -8,6 +8,16 @@ public static partial class LrcParser
     [GeneratedRegex(@"\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\]")]
     private static partial Regex TimestampRegex();
 
+    internal static List<LyricLine> ForPlayback(LyricText? lyric, int offset)
+    {
+        var lines = Parse(lyric?.Lyric, lyric?.Translation);
+        if (lines.Count == 0 && lyric?.Source == LocalMusic.EmbeddedSource)
+            return lyric.Lyric.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Select(text => new LyricLine { Text = text, IsTimed = false, LineOpacity = 1 }).ToList();
+        foreach (var line in lines) line.Time = TimeSpan.FromMilliseconds(Math.Max(0, line.Time.TotalMilliseconds + offset));
+        return lines;
+    }
+
     public static List<LyricLine> Parse(string? lrc, string? tlyric = null)
     {
         var mainEntries = ParseSingle(lrc, isTranslation: false);

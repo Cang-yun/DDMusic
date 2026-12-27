@@ -297,6 +297,7 @@ public class UserProfile
 
 public class LyricLine : INotifyPropertyChanged
 {
+    public bool IsTimed { get; init; } = true;
     public TimeSpan Time { get; set; }
     public string Text { get; set; } = string.Empty;
     public string Translation { get; set; } = string.Empty;

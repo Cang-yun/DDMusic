@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using CloudLitePlayer.Models;
+using TagLib.Id3v2;
 
 namespace CloudLitePlayer.Services;
 
@@ -11,6 +12,9 @@ internal static class LocalMusic
         { ".mp3", ".flac", ".wav", ".ogg", ".m4a", ".aac", ".wma", ".aif", ".aiff", ".mp2" };
     private static readonly string[] CoverNames = ["cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg"];
     private const int MaxCoverBytes = 12 * 1024 * 1024;
+    private const int MaxLyricLength = 2 * 1024 * 1024;
+    internal const string SidecarSource = "本地 LRC";
+    internal const string EmbeddedSource = "内嵌歌词";
 
     internal sealed record Entry(string Version, TrackItem Track);
 
@@ -130,20 +134,75 @@ internal static class LocalMusic
         return cover == null ? null : File.ReadAllBytes(cover.FullName);
     }
 
-    public static async Task<LyricText?> SidecarAsync(TrackItem track, CancellationToken ct)
+    internal static async Task<LyricText?> ReadLyricsAsync(TrackItem track, CancellationToken ct)
     {
         if (track.Source != MusicSource.Local || track.ProviderId != MediaIdentity.Local ||
+            !Path.IsPathFullyQualified(track.ExternalId) || !IsAudio(track.ExternalId) ||
             track.ItemId != ItemId(track.ExternalId)) return null;
+        ct.ThrowIfCancellationRequested();
+        if (await SidecarAsync(track, ct) is { } sidecar) return sidecar;
+        return await Task.Run(() => ReadEmbeddedLyrics(track.ExternalId), ct);
+    }
+
+    private static async Task<LyricText?> SidecarAsync(TrackItem track, CancellationToken ct)
+    {
         try
         {
             var file = new FileInfo(Path.ChangeExtension(track.ExternalId, ".lrc"));
-            if (file.Exists && file.Length is > 0 and <= 2 * 1024 * 1024)
+            if (file.Exists && file.Length is > 0 and <= MaxLyricLength)
             {
-                var lyric = new LyricText(await File.ReadAllTextAsync(file.FullName, ct), Source: "本地 LRC");
+                var lyric = new LyricText(await File.ReadAllTextAsync(file.FullName, ct), Source: SidecarSource);
                 if (LyricsMatcher.IsUsable(lyric)) return lyric;
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         return null;
+    }
+
+    private static LyricText? ReadEmbeddedLyrics(string path)
+    {
+        try
+        {
+            using var audio = TagLib.File.Create(path, TagLib.ReadStyle.PictureLazy);
+            LyricText? plain = null;
+            foreach (var raw in EmbeddedTexts(audio))
+            {
+                if (raw is not { Length: > 0 and <= MaxLyricLength }) continue;
+                string text = raw.Trim().TrimStart('\uFEFF');
+                var lyric = new LyricText(text, Source: EmbeddedSource);
+                if (LyricsMatcher.IsUsable(lyric)) return lyric;
+                if (plain == null && LyricsMatcher.IsPlainText(text)) plain = lyric;
+            }
+            return plain;
+        }
+        // A decoder may support audio formats or damaged files that TagLib cannot read.
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+    }
+
+    private static IEnumerable<string?> EmbeddedTexts(TagLib.File audio)
+    {
+        // Standard lyric tags include ID3 USLT, Vorbis LYRICS and MP4 lyrics.
+        yield return audio.Tag.Lyrics;
+        if (audio.GetTag(TagLib.TagTypes.Xiph) is TagLib.Ogg.XiphComment tags)
+        {
+            yield return tags.GetFirstField("SYNCEDLYRICS");
+            yield return tags.GetFirstField("UNSYNCEDLYRICS");
+        }
+        if (audio.GetTag(TagLib.TagTypes.Id3v2) is not TagLib.Id3v2.Tag id3) yield break;
+        foreach (var frame in id3.GetFrames<SynchronisedLyricsFrame>())
+        {
+            if (frame.Type != SynchedTextType.Lyrics || frame.Format != TimestampFormat.AbsoluteMilliseconds) continue;
+            var lrc = new StringBuilder();
+            foreach (var part in frame.Text)
+            {
+                if (part.Time is < 0 or >= 6000000 || string.IsNullOrWhiteSpace(part.Text)) continue;
+                if (part.Text.Length + lrc.Length + 16 > MaxLyricLength) break;
+                lrc.Append($"[{part.Time / 60000:00}:{part.Time / 1000 % 60:00}.{part.Time % 1000:000}]")
+                   .AppendLine(part.Text.Trim());
+            }
+            yield return lrc.ToString();
+        }
+        foreach (var frame in id3.GetFrames<UnsynchronisedLyricsFrame>())
+            if (frame.Text != audio.Tag.Lyrics) yield return frame.Text;
     }
 }
